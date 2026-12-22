@@ -144,7 +144,7 @@ struct ContentView: View {
     /// 본문은 항상 로컬/원격 분할 패널이다. 전송 대기열은 두 패널 아래 전체 폭에 둔다.
     private var detailContent: some View {
         VStack(spacing: 0) {
-            HSplitView {
+            SplitPaneView {
                 LocalPaneView(
                     model: localBrowser,
                     canUpload: canUploadToActiveRemote,
@@ -156,10 +156,10 @@ struct ContentView: View {
                         downloadRemoteEntries(keys, into: directory)
                     }
                 )
-                .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+            } right: {
                 remoteContent
-                    .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(minWidth: 560)
             if !transfers.items.isEmpty {
                 QueuePanel(manager: transfers)
             }
