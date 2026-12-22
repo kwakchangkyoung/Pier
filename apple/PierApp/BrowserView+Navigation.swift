@@ -3,30 +3,52 @@ import SwiftUI
 /// BrowserView의 경로 표시줄(breadcrumb)과 목록 밖 드롭 처리.
 extension BrowserView {
     var breadcrumbBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(model.path.indices, id: \.self) { index in
-                    if index > 0 {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    Button {
-                        model.jumpToBreadcrumb(index)
-                    } label: {
-                        Text(segmentTitle(at: index))
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .font(index == model.path.count - 1 ? .body.weight(.medium) : .body)
-                    .foregroundStyle(index == model.path.count - 1 ? .primary : .secondary)
-                    // 경로 구간에 놓으면 그 폴더로 이동/업로드한다.
-                    .onDrop(of: RemoteDropDelegate.types, delegate: dropDelegate(for: model.path[index]))
-                }
+        HStack(spacing: 6) {
+            Button {
+                model.goBack()
+            } label: {
+                Label("뒤로", systemImage: "chevron.left")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .labelStyle(.iconOnly)
+            .disabled(!model.canGoBack)
+            .help("뒤로")
+            Button {
+                model.goForward()
+            } label: {
+                Label("앞으로", systemImage: "chevron.right")
+            }
+            .labelStyle(.iconOnly)
+            .disabled(!model.canGoForward)
+            .help("앞으로")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(model.path.indices, id: \.self) { index in
+                        if index > 0 {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Button {
+                            model.jumpToBreadcrumb(index)
+                        } label: {
+                            Text(segmentTitle(at: index))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .font(index == model.path.count - 1 ? .body.weight(.medium) : .body)
+                        .foregroundStyle(index == model.path.count - 1 ? .primary : .secondary)
+                        // 경로 구간에 놓으면 그 폴더로 이동/업로드한다.
+                        .onDrop(of: RemoteDropDelegate.types, delegate: dropDelegate(for: model.path[index]))
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            .frame(maxWidth: .infinity)
         }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
     }
 
     func segmentTitle(at index: Int) -> String {

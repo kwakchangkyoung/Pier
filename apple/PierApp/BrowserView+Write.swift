@@ -5,20 +5,6 @@ import SwiftUI
 extension BrowserView {
     @ToolbarContentBuilder
     var toolbarItems: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button {
-                model.goBack()
-            } label: {
-                Label("뒤로", systemImage: "chevron.left")
-            }
-            .disabled(!model.canGoBack)
-            Button {
-                model.goForward()
-            } label: {
-                Label("앞으로", systemImage: "chevron.right")
-            }
-            .disabled(!model.canGoForward)
-        }
         ToolbarItemGroup(placement: .primaryAction) {
             if !model.canWrite {
                 Text("읽기 전용")
@@ -77,17 +63,14 @@ extension BrowserView {
         downloadEntries(selectedEntries)
     }
 
-    /// 선택한 파일·폴더를 한 번의 패널로 저장 위치를 고른 뒤 TransferManager에 넘긴다.
+    /// 선택한 파일·폴더를 로컬 패널의 현재 폴더로 내려받는다.
     func downloadEntries(_ entries: [PierEntry]) {
         guard !entries.isEmpty, let connection = model.connection else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "다운로드"
-        panel.message = "항목을 저장할 폴더를 선택하세요."
-        guard panel.runModal() == .OK, let directory = panel.url else { return }
-        transfers.startDownloads(connection: connection, entries: entries, into: directory)
+        transfers.startDownloads(
+            connection: connection,
+            entries: entries,
+            into: localBrowser.currentFolder
+        )
     }
 
     /// 행을 Finder로 끌 때 앱→Finder 다운로드용 프로미스 핸들러를 만든다.
@@ -101,8 +84,15 @@ extension BrowserView {
         )
     }
 
-    /// 툴바 업로드: 파일·폴더 다중 선택 후 현재 폴더에 올린다.
+    /// 툴바 업로드: 로컬 패널 선택이 있으면 그 항목을, 없으면 패널로 고른 항목을 올린다.
     func chooseUploadItems() {
+        let localURLs = localBrowser.selectedEntries.map {
+            URL(fileURLWithPath: $0.identifier, isDirectory: $0.isDir)
+        }
+        if !localURLs.isEmpty {
+            startUploads(localURLs, parent: model.currentFolder)
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -115,6 +105,7 @@ extension BrowserView {
 
     /// 로컬 URL들을 parent 폴더에 업로드한다. 충돌 확인·모드 결정은 UploadController가 한다.
     func startUploads(_ urls: [URL], parent: String) {
+        // parent가 현재 폴더와 다른 드롭 대상일 수 있어 연결만 빌리고 parent는 그대로 쓴다.
         guard let connection = model.connection else { return }
         uploads.start(
             urls: urls,

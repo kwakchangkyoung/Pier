@@ -1,11 +1,19 @@
 import Foundation
 
+/// iCloud 자리표시 검사 결과. 어느 선택 루트를 막고 어떤 항목의 내려받기를 시작할지 담는다.
+private struct ICloudPlaceholderScan: Sendable {
+    let blockedRootPaths: Set<String>
+    let downloadURLs: [URL]
+}
+
 /// 업로드 시작 전 충돌 확인과 전송 도중 Conflict 재질문을 담당한다.
 /// activeConflict를 시트에 바인딩하고, 사용자의 선택을 continuation으로 돌려준다.
 @MainActor @Observable
 final class UploadController {
     /// 시트에 표시할 현재 충돌. nil이면 시트가 닫힌다.
     var activeConflict: TransferConflict?
+    /// iCloud 자리표시 항목의 내려받기를 시작했을 때 보여줄 안내.
+    var iCloudNotice: String?
     /// "모두에 적용"으로 확정된 선택. 있으면 이후 충돌에 그대로 적용한다.
     private var appliedChoice: TransferConflictChoice?
     /// 동시에 발생한 충돌 질문을 순서대로 처리하기 위한 대기열 꼬리.
@@ -26,8 +34,22 @@ final class UploadController {
         // "모두에 적용"은 이번 업로드 묶음에만 유효하다.
         appliedChoice = nil
         Task { @MainActor in
-            let modes = await resolveModes(urls: urls, parent: parent, connection: connection)
-            for (url, mode) in zip(urls, modes) {
+            let scan = await Task.detached(priority: .userInitiated) {
+                Self.scanICloudPlaceholders(in: urls)
+            }.value
+            for url in scan.downloadURLs {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            }
+            if !scan.downloadURLs.isEmpty {
+                iCloudNotice =
+                    "iCloud에만 있는 항목의 내려받기를 시작했습니다.\n"
+                    + "내려받기가 끝난 뒤 해당 항목을 다시 업로드하세요."
+            }
+            // 자리표시가 하나라도 섞인 루트는 이번 업로드에서 제외한다.
+            let uploadURLs = urls.filter { !scan.blockedRootPaths.contains(Self.pathKey($0)) }
+            guard !uploadURLs.isEmpty else { return }
+            let modes = await resolveModes(urls: uploadURLs, parent: parent, connection: connection)
+            for (url, mode) in zip(uploadURLs, modes) {
                 guard let mode else { continue }
                 if Self.isDirectory(url) {
                     transfers.enqueueUploadFolder(
@@ -144,5 +166,53 @@ final class UploadController {
     private static func isDirectory(_ url: URL) -> Bool {
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
         return values?.isDirectory ?? false
+    }
+
+    /// 선택 루트별로 iCloud 자리표시 항목을 찾는다. 폴더 안에 하나라도 있으면 그 루트는 막는다.
+    private nonisolated static func scanICloudPlaceholders(in urls: [URL]) -> ICloudPlaceholderScan {
+        var blockedRootPaths = Set<String>()
+        var allDownloadURLs: [URL] = []
+        for root in urls {
+            // 일반 로컬 폴더는 재귀를 다시 훑지 않고 바로 넘긴다.
+            guard FileManager.default.isUbiquitousItem(at: root) else { continue }
+            var downloadURLs: [URL] = []
+            if isICloudPlaceholder(root) {
+                downloadURLs.append(root)
+            } else if isDirectoryForScan(root),
+                let enumerator = FileManager.default.enumerator(
+                    at: root,
+                    includingPropertiesForKeys: [.ubiquitousItemDownloadingStatusKey],
+                    options: [.skipsHiddenFiles]
+                )
+            {
+                for case let child as URL in enumerator where isICloudPlaceholder(child) {
+                    downloadURLs.append(child)
+                }
+            }
+            if !downloadURLs.isEmpty {
+                blockedRootPaths.insert(pathKey(root))
+                allDownloadURLs.append(contentsOf: downloadURLs)
+            }
+        }
+        return ICloudPlaceholderScan(
+            blockedRootPaths: blockedRootPaths,
+            downloadURLs: allDownloadURLs
+        )
+    }
+
+    /// 아직 로컬에 내려받지 않은 iCloud 항목인지. 오래된 로컬 사본(.downloaded)은 읽을 수 있으므로 둔다.
+    private nonisolated static func isICloudPlaceholder(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+        return values?.ubiquitousItemDownloadingStatus == .notDownloaded
+    }
+
+    /// 업로드 재귀 대상이 되는 디렉터리인지. 패키지도 업로드는 재귀적으로 처리하므로 내부를 검사한다.
+    private nonisolated static func isDirectoryForScan(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+        return values?.isDirectory == true
+    }
+
+    private nonisolated static func pathKey(_ url: URL) -> String {
+        url.standardizedFileURL.path
     }
 }

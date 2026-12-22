@@ -19,6 +19,9 @@ extension TransferManager {
                 completePromise(promise)
             }
             context.onFinished?(job.resultEntry)
+            if job.direction == .download {
+                onDownloadCompleted?()
+            }
         case .failed:
             if job.error?.kind == .conflict, let upload = context.upload {
                 reaskConflict(key: key, job: job, upload: upload)

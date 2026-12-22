@@ -26,6 +26,7 @@ struct BrowserView: View {
     let model: BrowserModel
     let transfers: TransferManager
     let uploads: UploadController
+    let localBrowser: LocalBrowserModel
     /// extension 파일에서도 접근하므로 internal이다.
     @State var selection = Set<String>()
     @State var nameAction: NameAction?
@@ -54,9 +55,6 @@ struct BrowserView: View {
             if model.isFiltering {
                 Divider()
                 filterStatusBar
-            }
-            if !transfers.items.isEmpty {
-                QueuePanel(manager: transfers)
             }
         }
         .navigationTitle(model.title)
@@ -211,6 +209,8 @@ struct BrowserView: View {
                 selection: $selection,
                 currentParent: model.currentFolder,
                 canWrite: model.canWrite,
+                acceptsDrop: model.canWrite,
+                kind: .remote,
                 onOpenFolder: { entry in
                     model.navigate(toFolder: entry.identifier)
                 },

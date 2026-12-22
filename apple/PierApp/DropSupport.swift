@@ -1,12 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 앱 내부 드래그(항목 이동)를 나타내는 pasteboard 타입.
-/// NSTableView의 draggingSession:willBeginAtPoint에서 JSON 배열로 쓴다.
+/// 앱 내부 드래그의 원격 항목 키 하나를 나타내는 pasteboard 타입.
+/// 각 파일 프로미스 writer가 자기 행의 키 문자열을 이 타입으로 제공한다.
 enum PierDragTypes {
-    static let entryKeys = NSPasteboard.PasteboardType("com.gajago.pier.entry-keys")
+    static let entryKey = NSPasteboard.PasteboardType("com.gajago.pier.entry-key")
     /// UTType으로도 등록해야 SwiftUI onDrop이 받을 수 있다.
-    static let entryKeysType = UTType(exportedAs: entryKeys.rawValue, conformingTo: .data)
+    static let entryKeyType = UTType(exportedAs: entryKey.rawValue, conformingTo: .data)
 }
 
 /// 드롭 페이로드. 외부 파일 URL(Finder→앱 업로드)과
@@ -26,7 +26,7 @@ struct RemoteDropDelegate: DropDelegate {
     /// 파싱이 끝난 페이로드를 넘기는 핸들러.
     let onDrop: @MainActor (DropPayload, String) -> Void
 
-    static let types: [UTType] = [.fileURL, PierDragTypes.entryKeysType]
+    static let types: [UTType] = [.fileURL, PierDragTypes.entryKeyType]
 
     func validate(info: DropInfo) -> Bool {
         info.hasItemsConforming(to: Self.types)
@@ -42,9 +42,9 @@ struct RemoteDropDelegate: DropDelegate {
                     payload.urls.append(url)
                 }
             }
-            for provider in info.itemProviders(for: [PierDragTypes.entryKeysType]) {
-                if let keys = await Self.loadKeys(provider) {
-                    payload.keys.append(contentsOf: keys)
+            for provider in info.itemProviders(for: [PierDragTypes.entryKeyType]) {
+                if let key = await Self.loadKey(provider) {
+                    payload.keys.append(key)
                 }
             }
             if !payload.isEmpty {
@@ -68,21 +68,16 @@ struct RemoteDropDelegate: DropDelegate {
         return nil
     }
 
-    /// 내부 이동 마커(JSON 문자열 배열)를 읽는다.
-    private static func loadKeys(_ item: NSItemProvider) async -> [String]? {
+    /// 내부 드래그 마커(원격 항목 키 문자열 하나)를 읽는다.
+    private static func loadKey(_ item: NSItemProvider) async -> String? {
         guard
             let value = try? await item.loadItem(
-                forTypeIdentifier: PierDragTypes.entryKeysType.identifier)
+                forTypeIdentifier: PierDragTypes.entryKeyType.identifier)
         else { return nil }
-        let text: String?
-        if let string = value as? String {
-            text = string
-        } else if let data = value as? Data {
-            text = String(data: data, encoding: .utf8)
-        } else {
-            text = nil
+        if let string = value as? String { return string }
+        if let data = value as? Data {
+            return String(data: data, encoding: .utf8)
         }
-        guard let text, let data = text.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode([String].self, from: data)
+        return nil
     }
 }

@@ -6,6 +6,7 @@ struct ContentView: View {
     @Bindable var sessions: PierSessions
     let transfers: TransferManager
     let uploads: UploadController
+    let localBrowser: LocalBrowserModel
 
     @State private var editorSheet: ConnectionEditorSheet?
     @State private var deleteTarget: SavedConnection?
@@ -140,12 +141,47 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
+    /// 본문은 항상 로컬/원격 분할 패널이다. 전송 대기열은 두 패널 아래 전체 폭에 둔다.
     private var detailContent: some View {
+        VStack(spacing: 0) {
+            HSplitView {
+                LocalPaneView(
+                    model: localBrowser,
+                    canUpload: canUploadToActiveRemote,
+                    acceptsRemoteDrop: sessions.activeBrowser?.connection != nil,
+                    onUpload: { urls in
+                        uploadLocalURLs(urls)
+                    },
+                    onDropRemoteKeys: { keys, directory in
+                        downloadRemoteEntries(keys, into: directory)
+                    }
+                )
+                .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                remoteContent
+                    .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if !transfers.items.isEmpty {
+                QueuePanel(manager: transfers)
+            }
+        }
+        .alert("iCloud 항목 내려받기", isPresented: iCloudNoticePresented) {
+            Button("확인") { uploads.iCloudNotice = nil }
+        } message: {
+            Text(uploads.iCloudNotice ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var remoteContent: some View {
         if let browser = sessions.activeBrowser {
-            BrowserView(model: browser, transfers: transfers, uploads: uploads)
-                // 연결 재생성(설정 변경) 시 뷰 상태를 초기화하기 위해 인스턴스 기준 id를 쓴다.
-                .id(ObjectIdentifier(browser))
+            BrowserView(
+                model: browser,
+                transfers: transfers,
+                uploads: uploads,
+                localBrowser: localBrowser
+            )
+            // 연결 재생성(설정 변경) 시 뷰 상태를 초기화하기 위해 인스턴스 기준 id를 쓴다.
+            .id(ObjectIdentifier(browser))
         } else {
             ContentUnavailableView {
                 Label(emptyTitle, systemImage: "externaldrive")
@@ -158,6 +194,7 @@ struct ContentView: View {
                     Button("연결 추가") { presentNewConnection() }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

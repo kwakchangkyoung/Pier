@@ -15,6 +15,9 @@ final class TransferManager {
     /// 대기열 패널 펼침 상태. 메뉴바 "전송 창 열기"와 연동한다.
     var panelExpanded = false
 
+    /// 다운로드가 끝났을 때 로컬 패널을 갱신하기 위한 앱 수준 콜백.
+    var onDownloadCompleted: (@MainActor () -> Void)?
+
     /// 전체 작업을 등록 순서로 반환한다.
     var items: [QueueItem] {
         order.compactMap { key in

@@ -1,7 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// S3 목록을 보여주는 NSTableView 래퍼.
+/// 테이블이 속한 패널 종류. 드래그 소스와 드롭 해석이 달라진다.
+enum FileTableKind {
+    case remote
+    case local
+}
+
+/// 파일 목록을 보여주는 NSTableView 래퍼.
 /// 데이터 소스/델리게이트는 FileTableCoordinator, 드래그 앤 드롭은
 /// FileTableDragDrop extension이 담당한다.
 struct FileTableView: NSViewRepresentable {
@@ -12,30 +18,42 @@ struct FileTableView: NSViewRepresentable {
     /// 열 머리글 클릭으로 정렬이 바뀌면 호출. 실제 정렬은 모델이 한다.
     let onSortChange: @MainActor (EntrySort) -> Void
     @Binding var selection: Set<String>
-    /// 행 위가 아닌 곳에 드롭했을 때의 대상 부모 폴더 키(현재 폴더).
+    /// 행 위가 아닌 곳에 드롭했을 때의 대상 부모 식별자(원격 키 또는 로컬 경로).
     let currentParent: String
-    /// 읽기 전용 연결이면 이름 변경/삭제를 비활성화한다.
+    /// 원격 쓰기 권한 또는 로컬 패널의 업로드 가능 여부.
     let canWrite: Bool
+    /// 이 테이블이 드롭을 받을 수 있는지 여부.
+    let acceptsDrop: Bool
+    /// 패널 종류. 드래그 소스와 드롭 해석이 달라진다.
+    let kind: FileTableKind
     /// 폴더 더블클릭 시 호출.
     let onOpenFolder: @MainActor (PierEntry) -> Void
-    /// 우클릭 메뉴에서 선택 항목을 넘길 때 호출.
-    let onDownload: @MainActor ([PierEntry]) -> Void
+    /// 파일 더블클릭 시 호출. nil이면 파일 더블클릭은 아무 동작도 하지 않는다.
+    var onOpenFile: (@MainActor (PierEntry) -> Void)? = nil
+    /// 우클릭 "다운로드"에서 선택 항목을 넘길 때 호출.
+    var onDownload: (@MainActor ([PierEntry]) -> Void)? = nil
+    /// 로컬 패널 우클릭 "업로드"에서 선택 항목을 넘길 때 호출.
+    var onUploadItems: (@MainActor ([PierEntry]) -> Void)? = nil
+    /// 로컬 패널 우클릭 "Finder에서 보기".
+    var onRevealInFinder: (@MainActor ([PierEntry]) -> Void)? = nil
     /// 우클릭/Return으로 단일 항목 이름 변경을 요청할 때 호출.
-    let onRename: @MainActor (PierEntry) -> Void
+    var onRename: (@MainActor (PierEntry) -> Void)? = nil
     /// 우클릭/⌘⌫으로 선택 항목 삭제를 요청할 때 호출.
-    let onDelete: @MainActor ([PierEntry]) -> Void
-    /// 앱 내부 이동 드롭: 항목 키들을 toParent 폴더로 옮긴다.
-    let onMoveKeys: @MainActor ([String], String) -> Void
-    /// Finder 파일 드롭: 로컬 URL들을 toParent 폴더로 업로드한다.
-    let onUploadURLs: @MainActor ([URL], String) -> Void
+    var onDelete: (@MainActor ([PierEntry]) -> Void)? = nil
+    /// 원격 패널 내부 이동 드롭: 항목 키들을 toParent 폴더로 옮긴다.
+    var onMoveKeys: (@MainActor ([String], String) -> Void)? = nil
+    /// 원격 패널 파일 드롭: 로컬 URL들을 toParent 폴더로 업로드한다.
+    var onUploadURLs: (@MainActor ([URL], String) -> Void)? = nil
+    /// 로컬 패널 원격 항목 드롭: 원격 키들을 parentPath 아래로 내려받는다.
+    var onDownloadKeys: (@MainActor ([String], String) -> Bool)? = nil
     /// 우클릭 "Presigned URL 복사": 항목과 만료 초를 넘긴다.
-    let onPresign: @MainActor (PierEntry, UInt64) -> Void
+    var onPresign: (@MainActor (PierEntry, UInt64) -> Void)? = nil
     /// 우클릭 "정보 보기".
-    let onShowInfo: @MainActor (PierEntry) -> Void
+    var onShowInfo: (@MainActor (PierEntry) -> Void)? = nil
     /// 스페이스바 Quick Look 요청.
-    let onQuickLook: @MainActor () -> Void
-    /// 행을 Finder로 끌 때 파일 프로미스 핸들러를 만든다. nil이면 드래그 불가.
-    let makePromiseHandler: @MainActor (PierEntry) -> PromiseDownloadHandler?
+    var onQuickLook: (@MainActor () -> Void)? = nil
+    /// 원격 행을 Finder로 끌 때 파일 프로미스 핸들러를 만든다. nil이면 프로미스 드래그 불가.
+    var makePromiseHandler: (@MainActor (PierEntry) -> PromiseDownloadHandler?)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -72,24 +90,47 @@ struct FileTableView: NSViewRepresentable {
         // 내부 이동은 .move, 외부(Finder) 드롭은 모든 연산을 허용한다.
         tableView.setDraggingSourceOperationMask(.move, forLocal: true)
         tableView.setDraggingSourceOperationMask(.every, forLocal: false)
-        // 내부 이동 마커(com.gajago.pier.entry-keys)와 Finder 파일 URL을 받는다.
-        tableView.registerForDraggedTypes([PierDragTypes.entryKeys, .fileURL])
+        // 원격 행 마커(com.gajago.pier.entry-key)와 파일 URL을 받는다.
+        // 패널 종류별 수용 여부는 validateDrop에서 정한다.
+        tableView.registerForDraggedTypes([PierDragTypes.entryKey, .fileURL])
 
         let menu = NSMenu()
         let coordinator = context.coordinator
         // 활성화는 menuNeedsUpdate가 수동으로 정한다. 자동 검증(autoenablesItems)은
         // "Presigned URL 복사"처럼 action이 없는 하위 메뉴 부모를 항상 비활성으로 만든다.
         menu.autoenablesItems = false
-        menu.addItem(
-            menuItem("다운로드", #selector(Coordinator.downloadSelected(_:)), target: coordinator, tag: .download))
-        menu.addItem(presignMenuItem(target: coordinator))
-        menu.addItem(
-            menuItem("정보 보기", #selector(Coordinator.showInfo(_:)), target: coordinator, tag: .info))
-        menu.addItem(.separator())
-        menu.addItem(
-            menuItem("이름 변경", #selector(Coordinator.renameSelected(_:)), target: coordinator, tag: .rename))
-        menu.addItem(
-            menuItem("삭제", #selector(Coordinator.deleteSelected(_:)), target: coordinator, tag: .delete))
+        if onDownload != nil {
+            menu.addItem(
+                menuItem("다운로드", #selector(Coordinator.downloadSelected(_:)), target: coordinator, tag: .download))
+        }
+        if onUploadItems != nil {
+            menu.addItem(
+                menuItem("업로드", #selector(Coordinator.uploadSelected(_:)), target: coordinator, tag: .upload))
+        }
+        if onRevealInFinder != nil {
+            menu.addItem(
+                menuItem(
+                    "Finder에서 보기", #selector(Coordinator.revealInFinder(_:)),
+                    target: coordinator, tag: .revealInFinder))
+        }
+        if onPresign != nil {
+            menu.addItem(presignMenuItem(target: coordinator))
+        }
+        if onShowInfo != nil {
+            menu.addItem(
+                menuItem("정보 보기", #selector(Coordinator.showInfo(_:)), target: coordinator, tag: .info))
+        }
+        if onRename != nil || onDelete != nil {
+            menu.addItem(.separator())
+        }
+        if onRename != nil {
+            menu.addItem(
+                menuItem("이름 변경", #selector(Coordinator.renameSelected(_:)), target: coordinator, tag: .rename))
+        }
+        if onDelete != nil {
+            menu.addItem(
+                menuItem("삭제", #selector(Coordinator.deleteSelected(_:)), target: coordinator, tag: .delete))
+        }
         menu.delegate = context.coordinator
         tableView.menu = menu
 
@@ -134,6 +175,8 @@ struct FileTableView: NSViewRepresentable {
     /// 우클릭 메뉴 항목 구분 태그. menuNeedsUpdate에서 인덱스 대신 태그로 찾는다.
     enum MenuTag: Int {
         case download = 1
+        case upload
+        case revealInFinder
         case presign
         case info
         case rename
