@@ -6,7 +6,11 @@ struct ContentView: View {
     @Bindable var sessions: PierSessions
     let transfers: TransferManager
     let uploads: UploadController
-    @Environment(\.openSettings) private var openSettings
+
+    @State private var editorSheet: ConnectionEditorSheet?
+    @State private var deleteTarget: SavedConnection?
+    @State private var confirmDelete = false
+    @State private var actionError: String?
 
     var body: some View {
         NavigationSplitView {
@@ -22,6 +26,51 @@ struct ContentView: View {
                 sessions.selectedId = first.id
             }
             sessions.activate(store.connection(withId: sessions.selectedId))
+        }
+        .sheet(item: $editorSheet) { target in
+            NavigationStack {
+                ConnectionEditor(
+                    store: store,
+                    sessions: sessions,
+                    connectionId: target.connectionId,
+                    onComplete: { result in
+                        switch result {
+                        case .saved(let id):
+                            if target.connectionId == nil {
+                                sessions.selectedId = id
+                            }
+                            editorSheet = nil
+                        case .deleted:
+                            editorSheet = nil
+                        }
+                    }
+                )
+                .id(target.id)
+                .navigationTitle(target.connectionId == nil ? "연결 추가" : "연결 편집")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("취소") { editorSheet = nil }
+                    }
+                }
+            }
+            .frame(minWidth: 540, minHeight: 500)
+        }
+        .confirmationDialog(
+            "연결을 삭제할까요?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            if let deleteTarget {
+                Button("삭제", role: .destructive) { deleteConnection(deleteTarget) }
+            }
+            Button("취소", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("키체인에 저장된 시크릿과 캐시도 함께 삭제됩니다.")
+        }
+        .alert("연결 관리 오류", isPresented: errorPresented) {
+            Button("확인") {}
+        } message: {
+            Text(actionError ?? "")
         }
     }
 
@@ -39,6 +88,18 @@ struct ContentView: View {
                     Image(systemName: iconName(for: connection.provider))
                 }
                 .tag(connection.id)
+                .contextMenu {
+                    Button("편집…") {
+                        editorSheet = ConnectionEditorSheet(connectionId: connection.id)
+                    }
+                    Button("복제") {
+                        duplicateConnection(connection)
+                    }
+                    Divider()
+                    Button("삭제…", role: .destructive) {
+                        requestDelete(connection)
+                    }
+                }
             }
         }
         .navigationTitle("연결")
@@ -47,6 +108,34 @@ struct ContentView: View {
                 SettingsLink {
                     Label("설정", systemImage: "gearshape")
                 }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 4) {
+                    Button {
+                        presentNewConnection()
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("연결 추가")
+                    Button {
+                        if let selectedConnection {
+                            requestDelete(selectedConnection)
+                        }
+                    } label: {
+                        Image(systemName: "minus")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(selectedConnection == nil)
+                    .help("연결 삭제")
+                    Spacer()
+                }
+                .controlSize(.small)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
             }
         }
     }
@@ -62,11 +151,11 @@ struct ContentView: View {
                 Label(emptyTitle, systemImage: "externaldrive")
             } description: {
                 if store.connections.isEmpty {
-                    Text("설정에서 S3 연결을 추가하면 여기에서 파일을 탐색할 수 있습니다.")
+                    Text("왼쪽 아래 + 버튼으로 연결을 추가하세요.")
                 }
             } actions: {
                 if store.connections.isEmpty {
-                    Button("설정 열기") { openSettings() }
+                    Button("연결 추가") { presentNewConnection() }
                 }
             }
         }
@@ -74,6 +163,49 @@ struct ContentView: View {
 
     private var emptyTitle: String {
         store.connections.isEmpty ? "연결이 없습니다" : "연결을 선택하세요"
+    }
+
+    private var selectedConnection: SavedConnection? {
+        store.connection(withId: sessions.selectedId)
+    }
+
+    private var errorPresented: Binding<Bool> {
+        Binding(
+            get: { actionError != nil },
+            set: { isPresented in
+                if !isPresented {
+                    actionError = nil
+                }
+            }
+        )
+    }
+
+    private func presentNewConnection() {
+        editorSheet = ConnectionEditorSheet(connectionId: nil)
+    }
+
+    private func requestDelete(_ connection: SavedConnection) {
+        deleteTarget = connection
+        confirmDelete = true
+    }
+
+    private func duplicateConnection(_ connection: SavedConnection) {
+        do {
+            let copy = try store.duplicate(connection)
+            sessions.selectedId = copy.id
+        } catch {
+            actionError = PierErrorPresenter.message(for: error) ?? "연결을 복제하지 못했습니다."
+        }
+    }
+
+    private func deleteConnection(_ connection: SavedConnection) {
+        do {
+            try store.delete(connection)
+            sessions.connectionDidDelete(connection.id)
+        } catch {
+            actionError = PierErrorPresenter.message(for: error) ?? "연결을 삭제하지 못했습니다."
+        }
+        deleteTarget = nil
     }
 
     private func iconName(for provider: String) -> String {
@@ -89,5 +221,17 @@ struct ContentView: View {
             return "\(connection.bucket)/\(prefix)"
         }
         return connection.bucket
+    }
+}
+
+/// 사이드바에서 여는 연결 편집 시트의 대상.
+/// connectionId가 nil이면 새 연결이고, id는 시트 자체를 구분하기 위한 값이다.
+private struct ConnectionEditorSheet: Identifiable {
+    let id: UUID
+    let connectionId: UUID?
+
+    init(connectionId: UUID?) {
+        id = UUID()
+        self.connectionId = connectionId
     }
 }

@@ -43,6 +43,28 @@ final class ConnectionStore {
         }
     }
 
+    /// 연결을 복제한다. 키체인 시크릿도 새 id로 함께 복사한다.
+    /// JSON 저장에 실패하면 add처럼 새 키체인 항목을 되돌린다.
+    func duplicate(_ record: SavedConnection) throws -> SavedConnection {
+        guard let secret = try Keychain.load(account: record.id.uuidString) else {
+            throw StoreError.secretNotFound
+        }
+        var copy = record
+        copy.id = UUID()
+        copy.displayName = "\(record.displayName) 복사본"
+        try Keychain.save(secret, account: copy.id.uuidString)
+        var list = connections
+        list.append(copy)
+        do {
+            try save(list)
+            connections = list
+            return copy
+        } catch {
+            Keychain.delete(account: copy.id.uuidString)
+            throw error
+        }
+    }
+
     /// 연결을 삭제한다. JSON을 먼저 지우고, 키체인 항목과 캐시 디렉터리도 함께 지운다(SPEC 6.1).
     /// PierSessions 쪽 정리는 호출자가 `connectionDidDelete`로 처리한다.
     func delete(_ record: SavedConnection) throws {
@@ -80,4 +102,6 @@ final class ConnectionStore {
 /// ConnectionStore가 던지는 오류.
 enum StoreError: Error {
     case connectionNotFound
+    /// 복제하려는 연결의 시크릿이 키체인에 없을 때.
+    case secretNotFound
 }

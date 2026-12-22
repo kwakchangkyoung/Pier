@@ -22,7 +22,7 @@ S3 호환 버킷을 탐색하고 파일을 주고받는 macOS 독립 앱을 만�
 
 ### MVP 범위 밖
 
-S3 외 백엔드(OneDrive, Google Drive 등), 버전 관리 UI, 스토리지 클래스 변경, 클라이언트 측 암호화, 버킷 생성/삭제, Finder 마운트/File Provider 통합(이후 후보로 이동), App Store 배포, App Sandbox, Intel 맥. 단, 코어 구조는 나중에 OpenDAL의 다른 백엔드를 붙일 수 있게 설계한다.
+S3 외 백엔드(OneDrive, Google Drive 등 — 단 SFTP/FTP/WebDAV는 Phase 9에서 추가), 버전 관리 UI, 스토리지 클래스 변경, 클라이언트 측 암호화, 버킷 생성/삭제, Finder 마운트/File Provider 통합(이후 후보로 이동), App Store 배포, App Sandbox, Intel 맥. 단, 코어 구조는 나중에 OpenDAL의 다른 백엔드를 붙일 수 있게 설계한다.
 
 ## 2. 프로젝트 구조
 
@@ -214,6 +214,8 @@ pub struct ConnectionConfig {
 
 ### 6.1 메인 창과 연결 관리
 
+- **메인 창 레이아웃 (Phase 6~7 이후):** 사이드바(연결 목록, 하단 `+`/`−` 버튼) | 로컬 패널 | 원격 패널을 항상 함께 표시한다(토글 없음). 다운로드는 로컬 패널의 현재 폴더로, 업로드는 원격 패널의 현재 폴더로 간다. 두 패널 사이 드래그로 전송하며, Finder와의 드래그 앤 드롭(6.3)도 그대로 유지한다. iCloud Drive는 원격 연결로 지원하지 않고 로컬 패널에서 접근한다.
+- **사이드바 연결 관리:** `+`는 연결 추가 시트, `−`는 확인 후 삭제(키체인·캐시 포함), 우클릭 메뉴로 편집·복제·삭제. 시트와 설정 창은 같은 편집 화면을 쓴다.
 - **메인 창:** 사이드바에 연결 목록, 본문에 파일 테이블(이름, 크기, 수정 시각), 경로 표시줄(breadcrumb), 툴바(새로고침, 업로드, 새 폴더, 다운로드). 폴더 더블클릭으로 진입하고 뒤로/앞으로 이동을 지원한다. 파일 테이블은 열 머리글 클릭으로 정렬하며(폴더는 항상 위에 표시), 현재 폴더 이름 필터(⌘F)를 지원한다.
 - **연결 관리 설정 창:** 연결 추가·편집·삭제. 프리셋 선택 → 필요한 필드만 표시 → "연결 테스트" 성공 시에만 저장. 시크릿은 로그인 키체인(`kSecClassGenericPassword`, service `com.gajago.pier`, account = connection id)에 저장하고, 설정은 `~/Library/Application Support/com.gajago.pier/connections.json`에 저장한다. 연결 삭제 시 키체인 항목과 캐시까지 삭제한다.
 
@@ -295,8 +297,34 @@ pub struct ConnectionConfig {
 - 패키징 명령: `./scripts/package.sh` — 코어 release 빌드 → xcodegen → Release 빌드 → ad-hoc 서명 → `dist/Pier-<버전>.dmg` + `dist/Pier-<버전>.zip`(Sparkle 업데이트용) 생성. `PIER_VERSION` 환경변수가 있으면 앱 번들 버전을 그 값으로 덮어쓴다.
 - **완료 기준:** 다른 맥에서 README 안내대로 설치·실행되고, 네 서비스 모두 Phase 2~4 기능이 동작하거나 제약이 문서화되어 있다.
 
+### Phase 6. 사이드바 연결 관리
+
+- 사이드바 하단 `+`/`−` 버튼, 우클릭 메뉴(편집·복제·삭제), 연결 추가·편집 시트. 설정 창의 연결 편집 로직을 공용 뷰로 분리해 시트와 설정 창이 함께 쓴다.
+- **완료 기준:** 설정 창을 열지 않고 사이드바만으로 연결을 추가(연결 테스트 성공 시 저장)·편집·삭제할 수 있다. 삭제 시 키체인 항목과 캐시가 지워지고, 열려 있던 브라우저가 정리된다.
+
+### Phase 7. 로컬/원격 분할 패널
+
+- 6.1 레이아웃: 로컬 패널(Swift `FileManager` 기반 목록, 기존 파일 테이블 재사용, 숨김 파일 제외, 경로 표시줄·뒤로/앞으로)과 원격 패널을 항상 나란히 표시.
+- 다운로드 기본 위치 = 로컬 패널 현재 폴더, 업로드 대상 = 원격 패널 현재 폴더. 패널 간 드래그로 전송. 전송 판단·실행은 기존 코어 경로를 그대로 쓴다.
+- 전송 완료 시 로컬 패널을 갱신한다. iCloud 미다운로드 항목(자리표시 파일)은 표시만 하고 업로드 시 내려받기를 먼저 요청한다.
+- **완료 기준:** 로컬 패널에서 폴더를 탐색하고, 원격 → 로컬 드래그로 해당 폴더에 내려받고, 로컬 → 원격 드래그로 업로드할 수 있다. 다운로드 버튼이 로컬 패널 현재 폴더에 저장한다. Finder 드래그 앤 드롭이 계속 동작한다.
+
+### Phase 8. 백엔드 추상화
+
+- `ConnectionConfig`를 프로토콜별 설정(S3 / SFTP / FTP / WebDAV)으로 확장하고, 백엔드별 기능 목록(`Capabilities`: presign, 범위 읽기, 멀티파트, 조건부 쓰기, 서버 측 복사, 원자적 이름 변경, ETag)을 코어가 제공한다.
+- 덮어쓰기 판단은 ETag가 없으면 크기 + 수정 시각으로 대체한다. 앱은 기능 목록에 따라 메뉴·버튼을 숨긴다.
+- 기존 `connections.json`은 S3 연결로 그대로 읽힌다(마이그레이션).
+- **완료 기준:** 기존 S3 기능과 테스트가 회귀 없이 통과하고, 기존 연결이 그대로 열린다.
+
+### Phase 9. SFTP / FTP(S) / WebDAV
+
+- OpenDAL `services-sftp`, `services-ftp`, `services-webdav` 사용. 각 프로토콜의 연결 폼, 인증(비밀번호·SSH 키), 연결 테스트.
+- 로컬 테스트 서버를 `docker/compose.yml`에 추가하고 `PIER_TEST_MINIO=1`과 같은 방식의 옵트인 통합 테스트를 둔다.
+- 호환성 표(COMPATIBILITY.md)에 세 프로토콜의 지원 기능과 제약을 기록한다.
+- **완료 기준:** 세 프로토콜 모두 탐색·다운로드·업로드·새 폴더·이름 변경·삭제가 동작하고, 미지원 기능은 UI에 노출되지 않는다.
+
 ### 이후 후보
 
-OpenDAL 기반 다른 백엔드(OneDrive → Google Drive 순), 버전 목록·복원, 스토리지 클래스 변경, 연결된 모든 버킷 통합 검색, 클라우드 간 직접 복사, 대역폭 제한 스케줄, File Provider 기반 Finder 통합, Developer ID 서명·공증.
+OAuth 기반 백엔드(Dropbox, OneDrive, Google Drive — 앱 등록·검증 필요), 버전 목록·복원, 스토리지 클래스 변경, 연결된 모든 버킷 통합 검색, 클라우드 간 직접 복사, 대역폭 제한 스케줄, File Provider 기반 Finder 통합, Developer ID 서명·공증.
 
 자동 업데이트는 Sparkle(EdDSA 서명된 `appcast.xml`)로 처리하고, `v*.*.*` 태그 푸시 시 GitHub Actions가 DMG/ZIP/appcast를 만들어 릴리스에 올린다. 전송 중에는 설치 재시동을 미룬다. 자세한 절차는 [docs/RELEASING.md](RELEASING.md).

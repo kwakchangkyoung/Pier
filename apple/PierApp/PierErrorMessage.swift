@@ -13,8 +13,13 @@ enum PierErrorPresenter {
         if let sessionError = error as? PierSessionError {
             return sessionMessage(sessionError)
         }
-        if error is StoreError {
-            return "연결 정보를 찾을 수 없습니다. 목록을 새로고침하세요."
+        if let storeError = error as? StoreError {
+            switch storeError {
+            case .connectionNotFound:
+                return "연결 정보를 찾을 수 없습니다. 목록을 새로고침하세요."
+            case .secretNotFound:
+                return "키체인에 저장된 시크릿이 없어 연결을 복제할 수 없습니다."
+            }
         }
         return "알 수 없는 오류가 발생했습니다."
     }
