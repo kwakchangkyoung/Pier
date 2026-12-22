@@ -59,14 +59,6 @@ struct BrowserView: View {
         }
         .navigationTitle(model.title)
         .toolbar { toolbarItems }
-        // 툴바 검색 필드. ⌘F로 포커스되고, 입력은 현재 폴더 이름 필터다.
-        .searchable(
-            text: Binding(
-                get: { model.searchQuery },
-                set: { model.searchQuery = $0 }),
-            placement: .toolbar,
-            prompt: "현재 폴더에서 이름 검색"
-        )
         .onChange(of: selection) { _, _ in
             preview.selectionDidChange(selected: selectedEntries)
         }

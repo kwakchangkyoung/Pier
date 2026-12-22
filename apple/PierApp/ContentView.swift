@@ -169,6 +169,17 @@ struct ContentView: View {
         } message: {
             Text(uploads.iCloudNotice ?? "")
         }
+        // 툴바 검색 필드는 연결 전환으로 교체되는 BrowserView가 아니라
+        // 이 고정된 detailContent에 둔다. ⌘F 포커스는 searchable이 처리한다.
+        .searchable(
+            text: Binding(
+                get: { sessions.activeBrowser?.searchQuery ?? "" },
+                set: { newValue in
+                    sessions.activeBrowser?.searchQuery = newValue
+                }),
+            placement: .toolbar,
+            prompt: "현재 폴더에서 이름 검색"
+        )
     }
 
     @ViewBuilder
