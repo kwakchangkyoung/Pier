@@ -97,16 +97,22 @@ struct ConnectionEditor: View {
         let cleanDraft = ConnectionValidation.sanitized(draft)
         let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let config = cleanDraft.pierConfig else {
-            testState = .failed("버킷, 리전, Access Key ID와 엔드포인트를 확인하세요.")
+            testState = .failed(
+                cleanDraft.isS3 ? "버킷, 리전, Access Key ID와 엔드포인트를 확인하세요." : "호스트, 포트, 사용자 이름과 인증 입력을 확인하세요.")
             return
         }
         let secretKey: String
-        if !trimmedSecret.isEmpty {
+        if cleanDraft.protocolId == "sftp" {
+            // OpenDAL SFTP는 비밀번호를 지원하지 않으므로 키 파일만 사용한다.
+            secretKey = ""
+        } else if !trimmedSecret.isEmpty {
             secretKey = trimmedSecret
         } else if let editingId {
             do {
                 guard let stored = try Keychain.load(account: editingId.uuidString) else {
-                    testState = .failed("키체인에 저장된 시크릿이 없습니다. Secret Access Key를 입력하세요.")
+                    testState = .failed(
+                        cleanDraft.isS3
+                            ? "키체인에 저장된 시크릿이 없습니다. Secret Access Key를 입력하세요." : "키체인에 저장된 비밀번호가 없습니다. 비밀번호를 입력하세요.")
                     return
                 }
                 secretKey = stored
@@ -115,7 +121,7 @@ struct ConnectionEditor: View {
                 return
             }
         } else {
-            testState = .failed("Secret Access Key를 입력하세요.")
+            testState = .failed(cleanDraft.isS3 ? "Secret Access Key를 입력하세요." : "비밀번호를 입력하세요.")
             return
         }
 

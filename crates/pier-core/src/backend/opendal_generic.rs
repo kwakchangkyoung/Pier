@@ -8,7 +8,8 @@ use opendal::options::WriteOptions;
 use opendal::{EntryMode, Operator};
 
 use crate::backend::opendal_util::{
-    cancelled_error, delete_quietly, entries_to_items, item_from_metadata, put_streaming,
+    cancelled_error, delete_quietly, entries_to_items, item_from_metadata, put_single,
+    put_streaming,
 };
 use crate::backend::{Backend, Capabilities, PutOptions, WriteCondition};
 use crate::error::Error;
@@ -202,16 +203,31 @@ impl Backend for OpendalGeneric {
         let (mut wopts, existed) = self.condition_options(key, &opts.condition).await?;
         wopts.chunk = Some(opts.part_size as usize);
         wopts.concurrent = opts.concurrency.max(1);
-        let result = put_streaming(
-            &self.operator,
-            key,
-            &mut file,
-            size,
-            wopts,
-            progress,
-            cancel,
-        )
-        .await;
+        let result = if self.operator.info().capability().write_can_multi {
+            put_streaming(
+                &self.operator,
+                key,
+                &mut file,
+                size,
+                wopts,
+                progress,
+                cancel,
+            )
+            .await
+        } else {
+            // WebDAV처럼 한 번의 write만 받는 서비스는 OpenDAL writer로
+            // 청크 스트리밍을 할 수 없다. 서비스 제약상 파일을 메모리에 모아 한 번 쓴다.
+            put_single(
+                &self.operator,
+                key,
+                &mut file,
+                size,
+                wopts,
+                progress,
+                cancel,
+            )
+            .await
+        };
         // 새 객체를 만들다 실패한 경우에만 부분 파일 정리를 시도한다.
         // 기존 객체를 덮어쓰는 중이었다면 원본까지 지우지 않게 건드리지 않는다.
         if result.is_err() && !existed {

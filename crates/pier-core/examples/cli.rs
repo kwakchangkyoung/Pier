@@ -23,6 +23,13 @@ fn minio_config() -> ConnectionConfig {
         prefix: None,
         path_style: env_or("PIER_PATH_STYLE", "true") == "true",
         access_key_id: env_or("PIER_ACCESS_KEY", "minioadmin"),
+        host: None,
+        port: None,
+        username: None,
+        root_path: None,
+        use_tls: false,
+        key_file: None,
+        known_hosts_strategy: None,
         chunk_size_mb: None,
         concurrency: None,
     }

@@ -1,11 +1,13 @@
 use crate::error::Error;
 use crate::transfer::TransferOptions;
 
-/// 연결 프로토콜. Phase 8에서는 S3만 열 수 있고,
-/// Phase 9에서 SFTP/FTP/WebDAV가 여기에 추가된다.
+/// 연결 프로토콜.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
     S3,
+    Sftp,
+    Ftp,
+    WebDav,
 }
 
 impl Protocol {
@@ -13,6 +15,9 @@ impl Protocol {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::S3 => "s3",
+            Self::Sftp => "sftp",
+            Self::Ftp => "ftp",
+            Self::WebDav => "webdav",
         }
     }
 
@@ -20,9 +25,86 @@ impl Protocol {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "s3" => Some(Self::S3),
+            "sftp" => Some(Self::Sftp),
+            "ftp" => Some(Self::Ftp),
+            "webdav" => Some(Self::WebDav),
             _ => None,
         }
     }
+}
+
+/// 프로토콜 입력 폼 힌트. 실제 기능 여부는 연결 후 Capabilities로 판단하고,
+/// 여기 값은 어떤 입력란을 보여줄지와 기본 포트만 뜻한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolInfo {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub default_port: u16,
+    /// TLS를 켰을 때 기본 포트. TLS 옵션이 없으면 default_port와 같다.
+    pub tls_default_port: u16,
+    pub supports_tls: bool,
+    /// 비밀번호를 키체인에 저장해 인증에 쓰는지. SFTP는 false다.
+    pub uses_password: bool,
+    pub uses_key_file: bool,
+    pub uses_known_hosts: bool,
+    /// 이 프로토콜의 기본 동시 전송 수.
+    pub default_concurrency: u32,
+    /// 이 프로토콜이 허용하는 최대 동시 전송 수.
+    pub max_concurrency: u32,
+}
+
+/// UI에 보여줄 프로토콜 목록. S3가 첫 번째다.
+pub fn protocol_infos() -> &'static [ProtocolInfo] {
+    &[
+        ProtocolInfo {
+            id: "s3",
+            display_name: "S3 호환",
+            default_port: 443,
+            tls_default_port: 443,
+            supports_tls: false,
+            uses_password: true,
+            uses_key_file: false,
+            uses_known_hosts: false,
+            default_concurrency: 8,
+            max_concurrency: 32,
+        },
+        ProtocolInfo {
+            id: "sftp",
+            display_name: "SFTP",
+            default_port: 22,
+            tls_default_port: 22,
+            supports_tls: false,
+            uses_password: false,
+            uses_key_file: true,
+            uses_known_hosts: true,
+            default_concurrency: 2,
+            max_concurrency: 4,
+        },
+        ProtocolInfo {
+            id: "ftp",
+            display_name: "FTP",
+            default_port: 21,
+            tls_default_port: 21,
+            supports_tls: true,
+            uses_password: true,
+            uses_key_file: false,
+            uses_known_hosts: false,
+            default_concurrency: 1,
+            max_concurrency: 2,
+        },
+        ProtocolInfo {
+            id: "webdav",
+            display_name: "WebDAV",
+            default_port: 80,
+            tls_default_port: 443,
+            supports_tls: true,
+            uses_password: true,
+            uses_key_file: false,
+            uses_known_hosts: false,
+            default_concurrency: 2,
+            max_concurrency: 8,
+        },
+    ]
 }
 
 /// 서비스 종류. 프리셋과 1:1로 대응한다.
@@ -217,7 +299,7 @@ fn valid_r2_account_id(account_id: &str) -> bool {
 pub struct ConnectionConfig {
     pub id: String,
     pub display_name: String,
-    /// 연결 프로토콜. 현재는 S3만 지원한다.
+    /// 연결 프로토콜.
     pub protocol: Protocol,
     pub provider: Provider,
     pub endpoint: Option<String>,
@@ -226,6 +308,20 @@ pub struct ConnectionConfig {
     pub prefix: Option<String>,
     pub path_style: bool,
     pub access_key_id: String,
+    /// SFTP/FTP/WebDAV 호스트(스킴 없이). S3에서는 쓰지 않는다.
+    pub host: Option<String>,
+    /// SFTP/FTP/WebDAV 포트. None이면 프로토콜 기본값을 쓴다.
+    pub port: Option<u16>,
+    /// SFTP/FTP/WebDAV 사용자 이름.
+    pub username: Option<String>,
+    /// SFTP/FTP/WebDAV 연결 루트 절대 경로. None/빈 문자열이면 서버 기본 루트.
+    pub root_path: Option<String>,
+    /// FTP는 명시적 FTPS, WebDAV는 https를 쓸지 여부.
+    pub use_tls: bool,
+    /// SFTP 개인키 파일 경로. 키 내용은 저장하지 않고 경로만 저장한다.
+    pub key_file: Option<String>,
+    /// SFTP known_hosts 정책(strict/accept/add). 기본은 strict.
+    pub known_hosts_strategy: Option<String>,
     /// 전송 청크 크기(MB). None이면 프리셋 기본값을 쓴다.
     pub chunk_size_mb: Option<u32>,
     /// 동시 전송 수. None이면 프리셋 기본값을 쓴다.
@@ -242,7 +338,55 @@ impl ConnectionConfig {
     pub fn validate(&self) -> Result<(), Error> {
         match self.protocol {
             Protocol::S3 => self.validate_s3(),
+            Protocol::Sftp | Protocol::Ftp | Protocol::WebDav => self.validate_host_protocol(),
         }
+    }
+
+    /// SFTP/FTP/WebDAV의 공통 호스트·루트·SFTP 옵션을 검사한다.
+    fn validate_host_protocol(&self) -> Result<(), Error> {
+        let host = self.host.as_deref().unwrap_or_default().trim();
+        if host.is_empty() {
+            return Err(Error::Other("호스트가 비어 있습니다".to_string()));
+        }
+        if host.contains("://") || host.contains('/') || host.contains('@') {
+            return Err(Error::Other(
+                "호스트에는 스킴·경로·사용자 정보를 넣을 수 없습니다".to_string(),
+            ));
+        }
+        if host.chars().any(char::is_whitespace) || host.contains([':', '?', '#', '\\']) {
+            return Err(Error::Other(
+                "호스트에 공백·포트·쿼리 문자를 넣을 수 없습니다".to_string(),
+            ));
+        }
+        if self.port == Some(0) {
+            return Err(Error::Other("포트는 1~65535여야 합니다".to_string()));
+        }
+        if let Some(root) = self.root_path.as_deref() {
+            if !root.is_empty() && !root.starts_with('/') {
+                return Err(Error::Other(
+                    "루트 경로는 '/'로 시작하는 절대 경로여야 합니다".to_string(),
+                ));
+            }
+        }
+        if self.username.as_deref().is_some_and(str::is_empty) {
+            return Err(Error::Other("사용자 이름이 비어 있습니다".to_string()));
+        }
+        if self.protocol == Protocol::Sftp {
+            if self.key_file.as_deref().is_none_or(str::is_empty) {
+                return Err(Error::Other(
+                    "SFTP 개인키 파일 경로가 비어 있습니다".to_string(),
+                ));
+            }
+            match self.known_hosts_strategy.as_deref().unwrap_or("strict") {
+                "strict" | "accept" | "add" => {}
+                other => {
+                    return Err(Error::Other(format!(
+                        "알 수 없는 known_hosts 정책입니다: {other}"
+                    )))
+                }
+            }
+        }
+        Ok(())
     }
 
     /// S3 연결의 버킷·리전·엔드포인트·자격증명 입력을 검사한다.
@@ -265,12 +409,28 @@ impl ConnectionConfig {
     /// 설정이 없으면 프리셋 기본값을 쓰고, 청크 5~512MB·동시성 1~32
     /// 범위로 클램프한다.
     pub fn transfer_options(&self) -> TransferOptions {
-        let preset = preset_for(self.provider);
+        let (default_chunk, default_concurrency, max_concurrency) = match self.protocol {
+            Protocol::S3 => {
+                let preset = preset_for(self.provider);
+                (preset.chunk_size_mb, preset.concurrency, 32)
+            }
+            // 범용 백엔드는 순차 writer에 chunk 단위로 넣으므로 동시성은
+            // 프로토콜 연결 수를 과도하게 열지 않는 정도로 낮게 둔다.
+            Protocol::Sftp => (8, 2, 4),
+            Protocol::Ftp => (4, 1, 2),
+            Protocol::WebDav => (8, 2, 8),
+        };
+        // 5MB 하한은 S3 멀티파트 파트 최소 크기에서 온 것이다.
+        // 파일서버형 프로토콜은 OpenDAL writer의 버퍼 크기일 뿐이라 더 작아도 된다.
+        let min_chunk = if self.protocol == Protocol::S3 { 5 } else { 1 };
         let chunk_mb = self
             .chunk_size_mb
-            .unwrap_or(preset.chunk_size_mb)
-            .clamp(5, 512);
-        let concurrency = self.concurrency.unwrap_or(preset.concurrency).clamp(1, 32);
+            .unwrap_or(default_chunk)
+            .clamp(min_chunk, 512);
+        let concurrency = self
+            .concurrency
+            .unwrap_or(default_concurrency)
+            .clamp(1, max_concurrency);
         TransferOptions {
             chunk_size: u64::from(chunk_mb) * 1024 * 1024,
             concurrency: concurrency as usize,
@@ -350,6 +510,13 @@ mod tests {
             prefix: None,
             path_style: false,
             access_key_id: "AKIAEXAMPLE".to_string(),
+            host: None,
+            port: None,
+            username: None,
+            root_path: None,
+            use_tls: false,
+            key_file: None,
+            known_hosts_strategy: None,
             chunk_size_mb: None,
             concurrency: None,
         }
@@ -473,6 +640,60 @@ mod tests {
         assert!(preset_endpoint("없는id", None, "x").is_none());
     }
 
+    /// 올바른 파일서버형 연결 기본값.
+    fn valid_host_config(protocol: Protocol) -> ConnectionConfig {
+        ConnectionConfig {
+            protocol,
+            host: Some("files.example.com".to_string()),
+            port: Some(22),
+            username: Some("pier".to_string()),
+            root_path: Some("/upload".to_string()),
+            key_file: (protocol == Protocol::Sftp).then(|| "/tmp/key".to_string()),
+            ..valid_config()
+        }
+    }
+
+    #[test]
+    fn validate_host_protocols() {
+        for protocol in [Protocol::Sftp, Protocol::Ftp, Protocol::WebDav] {
+            assert!(valid_host_config(protocol).validate().is_ok());
+        }
+
+        // 호스트가 없거나 URI 구성을 깨는 문자가 있으면 거부한다.
+        for host in [
+            "",
+            "https://example.com",
+            "user@example.com",
+            "example.com/a",
+            "example.com:22",
+            "example.com?x",
+            "exa mple.com",
+        ] {
+            let mut config = valid_host_config(Protocol::Ftp);
+            config.host = Some(host.to_string());
+            assert!(config.validate().is_err(), "host={host:?}");
+        }
+
+        // 포트 0, 상대 루트 경로, 빈 사용자 이름은 거부한다.
+        let mut config = valid_host_config(Protocol::Ftp);
+        config.port = Some(0);
+        assert!(config.validate().is_err());
+        let mut config = valid_host_config(Protocol::Ftp);
+        config.root_path = Some("relative".to_string());
+        assert!(config.validate().is_err());
+        let mut config = valid_host_config(Protocol::Ftp);
+        config.username = Some(String::new());
+        assert!(config.validate().is_err());
+
+        // SFTP는 개인키 경로와 알려진 known_hosts 정책이 필요하다.
+        let mut config = valid_host_config(Protocol::Sftp);
+        config.key_file = None;
+        assert!(config.validate().is_err());
+        let mut config = valid_host_config(Protocol::Sftp);
+        config.known_hosts_strategy = Some("unknown".to_string());
+        assert!(config.validate().is_err());
+    }
+
     #[test]
     fn transfer_options_defaults_and_clamps() {
         let mut config = valid_config();
@@ -493,5 +714,19 @@ mod tests {
         let opts = config.transfer_options();
         assert_eq!(opts.chunk_size, 512 * 1024 * 1024);
         assert_eq!(opts.concurrency, 32);
+
+        // 파일서버형 프로토콜은 서버 연결 수를 고려해 더 낮은 기본값과 상한을 쓴다.
+        for (protocol, chunk, concurrency, max) in [
+            (Protocol::Sftp, 8, 2, 4),
+            (Protocol::Ftp, 4, 1, 2),
+            (Protocol::WebDav, 8, 2, 8),
+        ] {
+            let mut config = valid_host_config(protocol);
+            let opts = config.transfer_options();
+            assert_eq!(opts.chunk_size, chunk * 1024 * 1024);
+            assert_eq!(opts.concurrency, concurrency);
+            config.concurrency = Some(99);
+            assert_eq!(config.transfer_options().concurrency, max);
+        }
     }
 }

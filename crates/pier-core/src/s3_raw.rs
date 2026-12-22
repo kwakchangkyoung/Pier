@@ -940,6 +940,13 @@ mod tests {
             prefix: None,
             path_style,
             access_key_id: "ak".to_string(),
+            host: None,
+            port: None,
+            username: None,
+            root_path: None,
+            use_tls: false,
+            key_file: None,
+            known_hosts_strategy: None,
             chunk_size_mb: None,
             concurrency: None,
         };

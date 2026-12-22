@@ -13,7 +13,7 @@ use crate::item::Item;
 use crate::transfer::{CancelToken, ProgressSink};
 
 /// 지원하는 모든 백엔드 구현의 합성 타입.
-/// Phase 8에서는 S3만 생성하지만, Phase 9에서 Generic 변형을 만든다.
+/// S3는 전용 기능을 살리고, 파일서버형 프로토콜은 Generic으로 처리한다.
 #[derive(Clone)]
 pub enum AnyBackend {
     S3(OpendalS3),

@@ -70,21 +70,34 @@ pub(crate) async fn delete_quietly(operator: &Operator, key: &str) {
     let _ = operator.delete(key).await;
 }
 
-/// 단일 PUT 업로드. 파일 전체를 메모리에 읽는다(≤ part_size ≤ 수십 MB).
+/// 단일 PUT 업로드. 파일 전체를 메모리에 읽는다.
+/// WebDAV처럼 multi-write가 없는 서비스에서만 쓰며, 큰 파일은 그만큼 메모리를 쓴다.
 pub(crate) async fn put_single(
     operator: &Operator,
     key: &str,
     file: &mut tokio::fs::File,
     size: u64,
-    wopts: WriteOptions,
+    mut wopts: WriteOptions,
     progress: &dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<(), Error> {
     use tokio::io::AsyncReadExt;
+    // 이 함수는 단일 PUT 전용이다. chunk를 남겨 두면 OpenDAL이
+    // 입력을 다시 여러 write로 나눠 OneShotWriter 서비스에서 실패한다.
+    wopts.chunk = None;
+    wopts.concurrent = 1;
     let mut data = Vec::with_capacity(size as usize);
-    file.read_to_end(&mut data).await.map_err(Error::from)?;
-    if cancel.is_cancelled() {
-        return Err(cancelled_error());
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let n = file.read(&mut buf).await.map_err(Error::from)?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        progress.on_progress(data.len() as u64, size);
     }
     // 요청이 서버에 도달한 뒤 취소될 수 있으므로, 쓰기 future를
     // 취소와 select로 묶고 취소가 이기면 부분 객체를 지운다.

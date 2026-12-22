@@ -86,7 +86,7 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                 } icon: {
-                    Image(systemName: iconName(for: connection.provider))
+                    Image(systemName: iconName(for: connection))
                 }
                 .tag(connection.id)
                 .contextMenu {
@@ -245,15 +245,27 @@ struct ContentView: View {
         deleteTarget = nil
     }
 
-    private func iconName(for provider: String) -> String {
-        switch provider {
-        case "minio": return "shippingbox"
-        case "custom": return "globe"
-        default: return "cloud"
+    private func iconName(for connection: SavedConnection) -> String {
+        switch connection.protocolId {
+        case "sftp": return "lock.shield"
+        case "ftp": return "folder.badge.gearshape"
+        case "webdav": return "globe.badge.chevron.backward"
+        default:
+            switch connection.provider {
+            case "minio": return "shippingbox"
+            case "custom": return "globe"
+            default: return "cloud"
+            }
         }
     }
 
     private func sidebarSubtitle(_ connection: SavedConnection) -> String {
+        guard connection.isS3 else {
+            let user = connection.username ?? ""
+            let host = connection.host ?? ""
+            let root = connection.rootPath ?? "/"
+            return "\(user)@\(host):\(root)"
+        }
         if let prefix = connection.prefix, !prefix.isEmpty {
             return "\(connection.bucket)/\(prefix)"
         }

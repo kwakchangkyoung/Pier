@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 log = { version = "0.4", features = ["std"] }
 opendal = { version = "0.59.5", default-features = false, features = [
     "services-s3",
+    "services-sftp",
+    "services-ftp",
+    "services-webdav",
     "http-transport-reqwest",
     "executors-tokio",
 ] }

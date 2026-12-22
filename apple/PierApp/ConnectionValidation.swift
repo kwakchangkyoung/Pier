@@ -12,6 +12,9 @@ enum ConnectionValidation {
         case bucket
         case accessKeyId
         case secret
+        case host
+        case username
+        case keyFile
     }
 
     /// S3 버킷 이름에 허용되는 문자(ASCII 소문자·숫자·'.'·'-').
@@ -27,6 +30,10 @@ enum ConnectionValidation {
         copy.accountId = trimOptional(draft.accountId)
         copy.endpoint = trimOptional(draft.endpoint)
         copy.prefix = trimOptional(draft.prefix)
+        copy.host = trimOptional(draft.host)
+        copy.username = trimOptional(draft.username)
+        copy.rootPath = trimOptional(draft.rootPath)
+        copy.keyFile = trimOptional(draft.keyFile)
         return copy
     }
 
@@ -39,6 +46,21 @@ enum ConnectionValidation {
 
         if draft.displayName.isEmpty {
             result[.displayName] = "표시 이름을 입력하세요."
+        }
+        if !draft.isS3 {
+            if draft.host == nil {
+                result[.host] = "호스트를 입력하세요."
+            }
+            if draft.username == nil {
+                result[.username] = "사용자 이름을 입력하세요."
+            }
+            if draft.protocolId == "sftp", draft.keyFile == nil {
+                result[.keyFile] = "개인키 파일을 선택하세요."
+            }
+            if !isEditing && trimmedSecret.isEmpty && draft.protocolId != "sftp" {
+                result[.secret] = "비밀번호를 입력하세요."
+            }
+            return result
         }
         if draft.region.isEmpty {
             result[.region] = "리전을 입력하세요. (예: us-east-1)"

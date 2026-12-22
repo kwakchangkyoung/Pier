@@ -185,6 +185,26 @@ struct BrowserView: View {
         .background(.bar)
     }
 
+    /// 이름 변경과 원격 내부 이동은 native rename 또는 server copy 중 하나가 필요하다.
+    private var canRenameOrMove: Bool {
+        guard let capabilities = model.capabilities else { return true }
+        return capabilities.nativeRename || capabilities.serverCopy
+    }
+
+    private var renameHandler: (@MainActor (PierEntry) -> Void)? {
+        guard canRenameOrMove else { return nil }
+        return { entry in
+            beginRename(entry)
+        }
+    }
+
+    private var moveKeysHandler: (@MainActor ([String], String) -> Void)? {
+        guard canRenameOrMove else { return nil }
+        return { keys, parent in
+            handleDrop(payload: DropPayload(keys: keys), parent: parent)
+        }
+    }
+
     /// presign을 지원하지 않는 연결에서는 nil을 넘겨 메뉴를 만들지 않는다.
     private var presignHandler: (@MainActor (PierEntry, UInt64) -> Void)? {
         guard model.capabilities?.presign == true else { return nil }
@@ -225,15 +245,11 @@ struct BrowserView: View {
                 onDownload: { entries in
                     downloadEntries(entries)
                 },
-                onRename: { entry in
-                    beginRename(entry)
-                },
+                onRename: renameHandler,
                 onDelete: { entries in
                     pendingDelete = entries
                 },
-                onMoveKeys: { keys, parent in
-                    handleDrop(payload: DropPayload(keys: keys), parent: parent)
-                },
+                onMoveKeys: moveKeysHandler,
                 onUploadURLs: { urls, parent in
                     startUploads(urls, parent: parent)
                 },

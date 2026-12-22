@@ -89,7 +89,7 @@ extension FileTableView.Coordinator: NSDraggingSource, NSDraggingDestination {
             // 원격 테이블에의 드롭은 모두 쓰기(업로드/이동)이므로 읽기 전용이면 거부한다.
             guard parent.canWrite else { return [] }
             if pasteboard.availableType(from: [PierDragTypes.entryKey]) != nil {
-                return .move
+                return parent.onMoveKeys != nil ? .move : []
             }
             return pasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
         case .local:
@@ -121,9 +121,10 @@ extension FileTableView.Coordinator: NSDraggingSource, NSDraggingDestination {
     private func acceptRemoteDrop(pasteboard: NSPasteboard, parentKey: String) -> Bool {
         let keys = entryKeys(from: pasteboard)
         if !keys.isEmpty {
+            guard let onMoveKeys = parent.onMoveKeys else { return false }
             // 원격 행에는 파일 프로미스도 함께 들어 있으므로 마커가 있으면 이동만 처리한다.
             MainActor.assumeIsolated {
-                parent.onMoveKeys?(keys, parentKey)
+                onMoveKeys(keys, parentKey)
             }
             return true
         }

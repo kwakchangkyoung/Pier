@@ -110,6 +110,13 @@ pub fn config() -> ConnectionConfig {
         prefix: (!t.prefix.is_empty()).then(|| t.prefix.clone()),
         path_style: t.path_style,
         access_key_id: t.access_key.clone(),
+        host: None,
+        port: None,
+        username: None,
+        root_path: None,
+        use_tls: false,
+        key_file: None,
+        known_hosts_strategy: None,
         chunk_size_mb: None,
         concurrency: None,
     }

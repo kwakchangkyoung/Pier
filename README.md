@@ -1,6 +1,6 @@
 # Pier (가칭)
 
-S3 호환 버킷을 탐색하고 파일을 주고받는 macOS 앱입니다. Finder와 드래그 앤 드롭으로 오가는 독립 창 앱이며, 메뉴바에서 전송 현황도 확인할 수 있습니다.
+S3 호환 버킷과 SFTP/FTP/WebDAV 서버를 탐색하고 파일을 주고받는 macOS 앱입니다. Finder와 드래그 앤 드롭으로 오가는 독립 창 앱이며, 메뉴바에서 전송 현황도 확인할 수 있습니다.
 
 ![Pier 메인 창 — 사이드바의 연결 목록과 버킷 루트의 파일·폴더 목록](docs/images/main-window.png)
 
@@ -12,7 +12,7 @@ S3 호환 버킷을 탐색하고 파일을 주고받는 macOS 앱입니다. Find
 
 ### 연결 관리
 
-- 서비스 프리셋: Amazon S3, Cloudflare R2, Wasabi, MinIO, S3 호환(커스텀). 프리셋별로 필요한 항목만 입력합니다 (R2는 계정 ID, MinIO/커스텀은 엔드포인트와 path-style).
+- 프로토콜: S3 호환, SFTP, FTP, WebDAV. S3는 서비스 프리셋(Amazon S3, Cloudflare R2, Wasabi, MinIO, 커스텀)을 고를 수 있습니다. 프리셋별로 필요한 항목만 입력합니다 (R2는 계정 ID, MinIO/커스텀은 엔드포인트와 path-style).
 - "연결 테스트"가 성공해야만 저장되며, 쓰기 권한이 없는 자격 증명은 "테스트 성공 — 읽기 전용 연결"로 표시되고 앱에서 읽기 전용으로 동작합니다.
 - Secret Access Key는 macOS 로그인 키체인에만 저장합니다. 디스크의 연결 설정(`connections.json`)에는 시크릿이 들어가지 않습니다.
 

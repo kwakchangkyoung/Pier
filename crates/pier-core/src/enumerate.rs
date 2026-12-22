@@ -69,7 +69,7 @@ impl Connection<OpendalS3> {
 
 impl Connection<AnyBackend> {
     /// FFI가 쓰는 통합 백엔드 연결을 연다.
-    /// 현재는 S3 프로토콜만 생성하고, Phase 9에서 다른 프로토콜이 추가된다.
+    /// S3는 전용 백엔드, 나머지 프로토콜은 범용 OpenDAL 백엔드를 쓴다.
     pub fn open_any(
         config: &ConnectionConfig,
         secret_access_key: &str,
@@ -79,6 +79,15 @@ impl Connection<AnyBackend> {
         let backend = match config.protocol {
             crate::config::Protocol::S3 => {
                 AnyBackend::S3(OpendalS3::new(config, secret_access_key)?)
+            }
+            crate::config::Protocol::Sftp
+            | crate::config::Protocol::Ftp
+            | crate::config::Protocol::WebDav => {
+                let operator =
+                    crate::backend::services::generic_operator(config, secret_access_key)?;
+                AnyBackend::Generic(crate::backend::opendal_generic::OpendalGeneric::new(
+                    operator,
+                ))
             }
         };
         let store = MetadataStore::open(&cache_dir.join("metadata.sqlite"))?;

@@ -8,8 +8,20 @@ struct SavedConnection: Codable, Identifiable, Hashable {
     /// 연결 프로토콜. 기존 connections.json에는 없으므로 디코딩 기본값은 "s3"다.
     var protocolId: String
     /// 서비스 프리셋 id ("aws", "r2", "wasabi", "minio", "custom").
-    /// 이전 버전의 provider 문자열과 같은 값이라 그대로 읽힌다.
+    /// 이전 버전의 provider 문자열과 같은 값이라 그대로 읽힌다. S3에서만 의미가 있다.
     var provider: String
+    /// SFTP/FTP/WebDAV 호스트(스킴 없음).
+    var host: String?
+    var port: Int?
+    var username: String?
+    /// 원격 루트 절대 경로.
+    var rootPath: String?
+    /// FTP는 FTPS, WebDAV는 HTTPS.
+    var useTls: Bool
+    /// SFTP 개인키 파일 경로(내용은 저장하지 않는다).
+    var keyFile: String?
+    /// strict/accept/add.
+    var knownHostsStrategy: String?
     /// R2처럼 엔드포인트 계산에 필요한 계정 식별자.
     var accountId: String?
     var endpoint: String?
@@ -27,6 +39,7 @@ struct SavedConnection: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, displayName, provider, accountId, endpoint, region, bucket, prefix
         case pathStyle, accessKeyId, canWrite, chunkSizeMb, concurrency
+        case host, port, username, rootPath, useTls, keyFile, knownHostsStrategy
         case protocolId = "protocol"
     }
 
@@ -36,6 +49,13 @@ struct SavedConnection: Codable, Identifiable, Hashable {
         displayName: String,
         protocolId: String,
         provider: String,
+        host: String?,
+        port: Int?,
+        username: String?,
+        rootPath: String?,
+        useTls: Bool,
+        keyFile: String?,
+        knownHostsStrategy: String?,
         accountId: String?,
         endpoint: String?,
         region: String,
@@ -51,6 +71,13 @@ struct SavedConnection: Codable, Identifiable, Hashable {
         self.displayName = displayName
         self.protocolId = protocolId
         self.provider = provider
+        self.host = host
+        self.port = port
+        self.username = username
+        self.rootPath = rootPath
+        self.useTls = useTls
+        self.keyFile = keyFile
+        self.knownHostsStrategy = knownHostsStrategy
         self.accountId = accountId
         self.endpoint = endpoint
         self.region = region
@@ -70,6 +97,13 @@ struct SavedConnection: Codable, Identifiable, Hashable {
         displayName = try container.decode(String.self, forKey: .displayName)
         protocolId = try container.decodeIfPresent(String.self, forKey: .protocolId) ?? "s3"
         provider = try container.decode(String.self, forKey: .provider)
+        host = try container.decodeIfPresent(String.self, forKey: .host)
+        port = try container.decodeIfPresent(Int.self, forKey: .port)
+        username = try container.decodeIfPresent(String.self, forKey: .username)
+        rootPath = try container.decodeIfPresent(String.self, forKey: .rootPath)
+        useTls = try container.decodeIfPresent(Bool.self, forKey: .useTls) ?? false
+        keyFile = try container.decodeIfPresent(String.self, forKey: .keyFile)
+        knownHostsStrategy = try container.decodeIfPresent(String.self, forKey: .knownHostsStrategy)
         accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
         endpoint = try container.decodeIfPresent(String.self, forKey: .endpoint)
         region = try container.decode(String.self, forKey: .region)
@@ -99,6 +133,13 @@ struct SavedConnection: Codable, Identifiable, Hashable {
             displayName: "",
             protocolId: "s3",
             provider: "aws",
+            host: nil,
+            port: nil,
+            username: nil,
+            rootPath: nil,
+            useTls: false,
+            keyFile: nil,
+            knownHostsStrategy: nil,
             accountId: nil,
             endpoint: nil,
             region: "us-east-1",
@@ -130,29 +171,80 @@ struct SavedConnection: Codable, Identifiable, Hashable {
         }
     }
 
+    var isS3: Bool { protocolId == "s3" }
+
+    var protocolDisplayName: String {
+        switch protocolId {
+        case "sftp": return "SFTP"
+        case "ftp": return "FTP"
+        case "webdav": return "WebDAV"
+        default: return "S3 호환"
+        }
+    }
+
+    /// 코어가 제공하는 프로토콜 힌트.
+    static func protocolInfo(for protocolId: String) -> PierProtocolInfo? {
+        protocolInfos().first { $0.id == protocolId }
+    }
+
+    static func defaultPort(for protocolId: String, useTls: Bool = false) -> Int {
+        guard let info = protocolInfo(for: protocolId) else { return 443 }
+        return Int(useTls ? info.tlsDefaultPort : info.defaultPort)
+    }
+
+    static func defaultConcurrency(for protocolId: String) -> UInt32 {
+        protocolInfo(for: protocolId)?.defaultConcurrency ?? 2
+    }
+
+    static func maxConcurrency(for protocolId: String) -> Int {
+        Int(protocolInfo(for: protocolId)?.maxConcurrency ?? 4)
+    }
+
+    /// 프로토콜을 바꿨을 때 볼 수 없는 값과 포트 기본값을 정리한다.
+    mutating func applyProtocolDefaults() {
+        if port == nil {
+            port = Self.defaultPort(for: protocolId, useTls: useTls)
+        }
+        if protocolId == "sftp", knownHostsStrategy == nil {
+            // 첫 연결은 허용하되 이후 호스트 키가 바뀌면 거부하는 accept-new가 안전한 기본값이다.
+            knownHostsStrategy = "add"
+        }
+    }
+
     /// FFI `PierConfig`로 변환한다. 필수값이 비어 있으면 nil.
     /// 엔드포인트는 프리셋 규칙으로 정한다: 계정 ID로 계산 / 직접 입력 / 없음.
     var pierConfig: PierConfig? {
-        guard let bucketName = Self.nonEmpty(bucket),
-            let regionName = Self.nonEmpty(region),
-            let accessKey = Self.nonEmpty(accessKeyId)
-        else { return nil }
+        let portValue = port ?? Self.defaultPort(for: protocolId, useTls: useTls)
+        guard (1...65535).contains(portValue) else { return nil }
 
-        let endpointValue: String?
-        if let preset, preset.needsAccountId {
-            endpointValue = presetEndpoint(
-                presetId: preset.id,
-                accountId: Self.nonEmpty(accountId),
-                region: regionName
-            )
-            guard endpointValue != nil else { return nil }
-        } else if let preset, !preset.needsEndpoint {
-            // AWS 등 엔드포인트를 쓰지 않는 프리셋.
-            endpointValue = nil
+        var endpointValue: String?
+        var regionName = ""
+        var bucketName = ""
+        var accessKey = ""
+        if isS3 {
+            guard let bucket = Self.nonEmpty(bucket),
+                let region = Self.nonEmpty(region),
+                let key = Self.nonEmpty(accessKeyId)
+            else { return nil }
+            bucketName = bucket
+            regionName = region
+            accessKey = key
+            if let preset, preset.needsAccountId {
+                endpointValue = presetEndpoint(
+                    presetId: preset.id,
+                    accountId: Self.nonEmpty(accountId),
+                    region: regionName
+                )
+                guard endpointValue != nil else { return nil }
+            } else if let preset, !preset.needsEndpoint {
+                endpointValue = nil
+            } else {
+                endpointValue = Self.nonEmpty(endpoint)
+                guard endpointValue != nil else { return nil }
+            }
         } else {
-            // MinIO/사용자 지정/알 수 없는 프리셋: 직접 입력이 필요하다.
-            endpointValue = Self.nonEmpty(endpoint)
-            guard endpointValue != nil else { return nil }
+            guard Self.nonEmpty(host) != nil, Self.nonEmpty(username) != nil else { return nil }
+            if protocolId == "sftp", Self.nonEmpty(keyFile) == nil { return nil }
         }
 
         return PierConfig(
@@ -164,6 +256,13 @@ struct SavedConnection: Codable, Identifiable, Hashable {
             prefix: Self.nonEmpty(prefix),
             pathStyle: pathStyle,
             accessKeyId: accessKey,
+            host: Self.nonEmpty(host),
+            port: UInt16(portValue),
+            username: Self.nonEmpty(username),
+            rootPath: Self.nonEmpty(rootPath),
+            useTls: useTls,
+            keyFile: Self.nonEmpty(keyFile),
+            knownHostsStrategy: Self.nonEmpty(knownHostsStrategy),
             chunkSizeMb: chunkSizeMb,
             concurrency: concurrency
         )

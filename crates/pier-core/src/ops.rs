@@ -118,18 +118,23 @@ pub async fn rename<B: Backend>(
 
     let caps = backend.capabilities();
     if caps.native_rename {
-        rename_native(backend, store, key, &to_key, is_dir).await
+        match rename_native(backend, store, key, &to_key, is_dir).await {
+            Ok(item) => return Ok(item),
+            Err(e) if !(is_dir && caps.server_copy) => return Err(e),
+            // WebDAV는 끝 / 없는 디렉터리 MOVE를 거부하고, 끝 /는 OpenDAL이
+            // 거부한다. 이런 폴더만 파일별 copy+delete로 내려간다.
+            Err(_) => {}
+        }
+    }
+    if !caps.server_copy {
+        return Err(Error::Unsupported(
+            "이 백엔드는 이름 변경에 필요한 복사를 지원하지 않습니다".to_string(),
+        ));
+    }
+    if is_dir {
+        rename_folder(backend, store, key, &to_key).await
     } else {
-        if !caps.server_copy {
-            return Err(Error::Unsupported(
-                "이 백엔드는 이름 변경에 필요한 복사를 지원하지 않습니다".to_string(),
-            ));
-        }
-        if is_dir {
-            rename_folder(backend, store, key, &to_key).await
-        } else {
-            rename_file(backend, store, key, &to_key).await
-        }
+        rename_file(backend, store, key, &to_key).await
     }
 }
 
@@ -227,7 +232,15 @@ async fn rename_native<B: Backend>(
     to: &str,
     is_dir: bool,
 ) -> Result<Item, Error> {
-    backend.rename(from, to).await?;
+    // SFTP/WebDAV도 디렉터리 자체는 rename할 수 있지만 OpenDAL은 끝 /가
+    // 붙은 경로를 파일 rename으로 거부한다. 폴더만 끝 /를 벗겨 호출한다.
+    if is_dir {
+        backend
+            .rename(from.trim_end_matches('/'), to.trim_end_matches('/'))
+            .await?;
+    } else {
+        backend.rename(from, to).await?;
+    }
     let item = if is_dir {
         Item::folder(to)
     } else {

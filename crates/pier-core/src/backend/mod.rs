@@ -2,6 +2,7 @@ pub mod any;
 pub mod opendal_generic;
 pub mod opendal_s3;
 pub(crate) mod opendal_util;
+pub(crate) mod services;
 
 use std::future::Future;
 use std::path::Path;

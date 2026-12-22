@@ -27,5 +27,49 @@ services:
       retries: 12
       start_period: 5s
 
+  sftp:
+    build:
+      context: .
+      dockerfile: sftp.Dockerfile
+    image: pier-test-sftp:latest
+    container_name: pier-sftp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:2222:22"
+    volumes:
+      - sftp-data:/home/pier/upload
+      - ./sftp-keys/pier_test_key.pub:/home/pier/.ssh/keys/pier_test_key.pub:ro
+    command: "pier::1001"
+
+  ftp:
+    build:
+      context: .
+      dockerfile: ftp.Dockerfile
+    image: pier-test-ftp:latest
+    container_name: pier-ftp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:2121:21"
+      - "127.0.0.1:30000-30009:30000-30009"
+    volumes:
+      - ftp-data:/home/pier
+
+  webdav:
+    image: bytemark/webdav:2.4
+    container_name: pier-webdav
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      AUTH_TYPE: Basic
+      USERNAME: pier
+      PASSWORD: pierpass
+      LOCATION: /webdav
+    volumes:
+      - webdav-data:/var/lib/dav
+
 volumes:
   minio-data:
+  sftp-data:
+  ftp-data:
+  webdav-data:

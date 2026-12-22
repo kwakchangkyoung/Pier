@@ -52,7 +52,7 @@ where
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PierConfig {
-    /// 연결 프로토콜. 현재는 "s3"만 허용하고 Phase 9에서 확장한다.
+    /// 연결 프로토콜. "s3"|"sftp"|"ftp"|"webdav".
     pub protocol: String,
     /// "aws"|"r2"|"wasabi"|"minio"|"custom". 커스텀/없음은 "custom".
     pub provider: String,
@@ -62,6 +62,18 @@ pub struct PierConfig {
     pub prefix: Option<String>,
     pub path_style: bool,
     pub access_key_id: String,
+    /// SFTP/FTP/WebDAV 호스트(스킴 없음).
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub username: Option<String>,
+    /// 원격 루트 절대 경로.
+    pub root_path: Option<String>,
+    /// FTP는 FTPS, WebDAV는 HTTPS 사용 여부.
+    pub use_tls: bool,
+    /// SFTP 개인키 파일 경로.
+    pub key_file: Option<String>,
+    /// strict/accept/add.
+    pub known_hosts_strategy: Option<String>,
     /// 전송 청크 크기(MB). None이면 프리셋 기본값.
     pub chunk_size_mb: Option<u32>,
     /// 동시 전송 수. None이면 프리셋 기본값.
@@ -153,7 +165,21 @@ pub enum PierUploadMode {
     KeepBoth,
 }
 
-/// 서비스 프리셋 (SPEC 4.1).
+/// 프로토콜 입력 폼 힌트.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PierProtocolInfo {
+    pub id: String,
+    pub display_name: String,
+    pub default_port: u16,
+    pub tls_default_port: u16,
+    pub supports_tls: bool,
+    pub uses_password: bool,
+    pub uses_key_file: bool,
+    pub uses_known_hosts: bool,
+    pub default_concurrency: u32,
+    pub max_concurrency: u32,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PierPreset {
     pub id: String,
@@ -518,6 +544,13 @@ impl PierConnection {
             prefix: config.prefix,
             path_style: config.path_style,
             access_key_id: config.access_key_id,
+            host: config.host,
+            port: config.port,
+            username: config.username,
+            root_path: config.root_path,
+            use_tls: config.use_tls,
+            key_file: config.key_file,
+            known_hosts_strategy: config.known_hosts_strategy,
             chunk_size_mb: config.chunk_size_mb,
             concurrency: config.concurrency,
         };
@@ -917,6 +950,26 @@ impl PierConnection {
         .await?;
         Ok(path.to_string_lossy().into_owned())
     }
+}
+
+/// 프로토콜 입력 폼 힌트를 표시 순서대로 반환한다.
+#[uniffi::export]
+pub fn protocol_infos() -> Vec<PierProtocolInfo> {
+    pier_core::protocol_infos()
+        .iter()
+        .map(|p| PierProtocolInfo {
+            id: p.id.to_string(),
+            display_name: p.display_name.to_string(),
+            default_port: p.default_port,
+            tls_default_port: p.tls_default_port,
+            supports_tls: p.supports_tls,
+            uses_password: p.uses_password,
+            uses_key_file: p.uses_key_file,
+            uses_known_hosts: p.uses_known_hosts,
+            default_concurrency: p.default_concurrency,
+            max_concurrency: p.max_concurrency,
+        })
+        .collect()
 }
 
 /// 모든 서비스 프리셋을 표시 순서대로 반환한다 (SPEC 4.1).

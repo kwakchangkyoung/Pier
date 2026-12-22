@@ -18,7 +18,8 @@ pub use backend::opendal_generic::OpendalGeneric;
 pub use backend::opendal_s3::OpendalS3;
 pub use backend::{Backend, Capabilities, ObjectVersion};
 pub use config::{
-    preset_endpoint, preset_for, presets, ConnectionConfig, Preset, Protocol, Provider,
+    preset_endpoint, preset_for, presets, protocol_infos, ConnectionConfig, Preset, Protocol,
+    ProtocolInfo, Provider,
 };
 pub use enumerate::{Changes, Connection, ListResult, PAGE_SIZE};
 pub use error::Error;

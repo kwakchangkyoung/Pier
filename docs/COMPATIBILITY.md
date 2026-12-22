@@ -1,4 +1,4 @@
-# S3 호환성 표
+# 저장소 프로토콜 호환성 표
 
 Pier 코어가 사용하는 S3 기능을 서비스별로 정리한 표다.
 검증 도구는 `scripts/compat-test.sh`이고, 기능별로 `pier-core` 통합 테스트를 실행한다.
@@ -57,6 +57,36 @@ Wasabi는 `PIER_TEST_ENDPOINT=https://s3.<리전>.wasabisys.com` + 실제 리전
 5. R2·Wasabi는 스토리지 클래스가 사실상 하나뿐이라 `x-amz-storage-class`
    헤더를 돌려주지 않을 수 있다. Pier는 헤더가 없으면 `STANDARD`로 표시한다
    (`s3_raw.rs` `head_storage_class`의 `unwrap_or("STANDARD")`).
+
+
+## 파일서버 프로토콜 (SFTP/FTP/WebDAV)
+
+아래 값은 opendal 0.59.5 서비스 구현과 `docker/compose.yml`의 로컬 테스트 서버에서 확인한 결과다.
+각 프로토콜 통합 테스트는 `PIER_TEST_SFTP=1`, `PIER_TEST_FTP=1`, `PIER_TEST_WEBDAV=1`을 켜고 실행한다.
+
+| 기능 | SFTP | FTP | WebDAV |
+|---|---|---|---|
+| 목록·중첩 폴더 | 통과 | 통과 | 통과 |
+| 범위 읽기 | 지원 | 지원(REST) | 지원(Range) |
+| 업로드 | 스트리밍 | 스트리밍(임시 파일 후 rename) | 단일 PUT만 가능. Pier는 파일을 메모리에 모아 한 번 쓴다 |
+| 이름 변경(파일) | native rename | 미지원 | MOVE |
+| 이름 변경(폴더) | native rename(끝 `/` 제거) | 미지원 | 서버/경로 형식 제약으로 파일별 copy+delete |
+| 서버 측 복사 | capability는 true이나 opendal 0.59.5는 대상 canonicalize 버그가 있어 신뢰하지 않음 | 미지원 | COPY |
+| 삭제·중첩 폴더 삭제 | 통과 | 통과 | 통과 |
+| 조건부 쓰기 | If-Not-Exists만 capability상 지원. Pier는 크기+수정 시각 비교 사용 | 크기+수정 시각 비교(분 단위 서버가 있어 같은 분의 같은 크기 변경은 못 잡을 수 있음) | 크기+수정 시각 비교 |
+| presign·스토리지 클래스 | 미지원 | 미지원 | 미지원 |
+| 인증 | OpenDAL 0.59.5는 개인키 파일만 지원. 비밀번호·ssh-agent·키 passphrase 미지원 | 비밀번호. 명시적 FTPS는 suppaftp rustls 경로가 있으며 Pier 설정에 있다 | Basic 사용자/비밀번호. HTTPS 사용 가능 |
+| 의존·제약 | 시스템 `ssh` 바이너리와 control master를 사용한다. openssh crate는 `XDG_STATE_HOME` 아래 control socket을 만들고, macOS의 긴 기본 경로를 피해 Pier는 짧은 전용 경로를 설정한다. known_hosts 파일 경로는 opendal이 노출하지 않아 ssh 기본 파일을 쓴다 | 서버 연결 수 제한이 흔해 낮은 동시성 권장 | Apache mod_dav 기준 폴더 MOVE는 끝 `/` 조합 문제가 있다 |
+
+### 프로토콜 통합 테스트 실행
+
+```bash
+docker compose -f docker/compose.yml up -d
+PIER_TEST_SFTP=1 PIER_TEST_FTP=1 PIER_TEST_WEBDAV=1 \
+  cargo test -p pier-core --test protocol_servers
+```
+
+SFTP 테스트 키는 `docker/sftp-keys/pier_test_key`에 둔 테스트 전용 키다. 테스트는 키를 임시 위치에 0600으로 복사해 쓰고, PATH 앞쪽의 ssh wrapper가 테스트 전용 `UserKnownHostsFile`을 강제하므로 사용자 `~/.ssh`의 키와 `known_hosts`를 읽거나 쓰지 않는다.
 
 ## Pier의 대체 경로 (코드에 실제 있는 것만)
 
