@@ -9,6 +9,24 @@ struct LocalBreadcrumb: Identifiable, Hashable {
     var id: String { url.standardizedFileURL.path }
 }
 
+/// enumerator의 errorHandler가 기록한 폴더 자체 오류를 안전하게 넘긴다.
+private final class LocalFolderReadErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: Error?
+
+    func record(_ error: Error) {
+        lock.lock()
+        self.error = error
+        lock.unlock()
+    }
+
+    func current() -> Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return error
+    }
+}
+
 /// 로컬 폴더 목록을 백그라운드에서 읽은 결과. 오류는 메인으로 넘기기 전에 문구로 바꾼다.
 private struct LocalDirectoryResult: Sendable {
     let entries: [PierEntry]
@@ -197,28 +215,42 @@ final class LocalBrowserModel {
     /// 디렉터리 내용을 백그라운드에서 읽어 PierEntry로 매핑한다.
     /// 숨김 파일은 제외하고, 패키지는 폴더가 아니라 파일로 취급한다.
     private nonisolated static func readEntries(at folder: URL) -> LocalDirectoryResult {
-        let keys: [URLResourceKey] = [
-            .isDirectoryKey,
-            .isPackageKey,
-            .fileSizeKey,
-            .contentModificationDateKey,
-        ]
-        do {
-            let urls = try FileManager.default.contentsOfDirectory(
+        let folder = standardized(folder)
+        let folderError = LocalFolderReadErrorBox()
+        guard
+            let enumerator = FileManager.default.enumerator(
                 at: folder,
-                includingPropertiesForKeys: keys,
-                options: [.skipsHiddenFiles]
+                includingPropertiesForKeys: nil,
+                options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles],
+                errorHandler: { url, error in
+                    // 하위 항목 오류는 그 항목만 건너뛰고, 폴더 자체 오류는 중단한다.
+                    if standardized(url).path == folder.path {
+                        folderError.record(error)
+                        return false
+                    }
+                    return true
+                }
             )
+        else {
             return LocalDirectoryResult(
-                entries: urls.compactMap { makeEntry(for: $0) },
-                error: nil
+                entries: [],
+                error: "폴더를 읽지 못했습니다. \(CocoaError(.fileReadUnknown).localizedDescription)"
             )
-        } catch {
+        }
+
+        var entries: [PierEntry] = []
+        for case let url as URL in enumerator {
+            if let entry = makeEntry(for: url) {
+                entries.append(entry)
+            }
+        }
+        if let error = folderError.current() {
             return LocalDirectoryResult(
                 entries: [],
                 error: "폴더를 읽지 못했습니다. \(error.localizedDescription)"
             )
         }
+        return LocalDirectoryResult(entries: entries, error: nil)
     }
 
     private nonisolated static func makeEntry(for url: URL) -> PierEntry? {
