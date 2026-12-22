@@ -95,6 +95,7 @@ extension FileTableView {
                 let textField = NSTextField(labelWithString: "")
                 textField.translatesAutoresizingMaskIntoConstraints = false
                 textField.lineBreakMode = .byTruncatingMiddle
+                configureTruncation(textField)
                 cell.addSubview(imageView)
                 cell.addSubview(textField)
                 NSLayoutConstraint.activate([
@@ -112,6 +113,7 @@ extension FileTableView {
                 let textField = NSTextField(labelWithString: "")
                 textField.translatesAutoresizingMaskIntoConstraints = false
                 textField.lineBreakMode = .byTruncatingTail
+                configureTruncation(textField)
                 cell.addSubview(textField)
                 NSLayoutConstraint.activate([
                     textField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
@@ -121,6 +123,14 @@ extension FileTableView {
                 textField.tag = 2
             }
             return cell
+        }
+
+        /// 긴 문자열이 intrinsic width로 열을 밀어내지 않게 한 줄 생략 규칙을 고정한다.
+        private func configureTruncation(_ textField: NSTextField) {
+            textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            textField.maximumNumberOfLines = 1
+            textField.usesSingleLineMode = true
+            textField.cell?.truncatesLastVisibleLine = true
         }
 
         private func configure(_ cell: NSTableCellView?, column: String, entry: PierEntry) {
