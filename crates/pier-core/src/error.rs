@@ -16,6 +16,9 @@ pub enum Error {
     Conflict(String),
     #[error("cancelled: {0}")]
     Cancelled(String),
+    /// 백엔드가 제공하지 않는 기능을 요청했다.
+    #[error("unsupported: {0}")]
+    Unsupported(String),
     #[error("{0}")]
     Other(String),
 }
@@ -30,6 +33,7 @@ impl Error {
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
             Self::Cancelled(_) => "cancelled",
+            Self::Unsupported(_) => "unsupported",
             Self::Other(_) => "other",
         }
     }

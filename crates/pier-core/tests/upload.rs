@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pier_core::error::Error;
 use pier_core::transfer::{self, CancelToken, ProgressSink, TransferOptions, UploadMode};
-use pier_core::{Backend, OpendalS3};
+use pier_core::{Backend, ObjectVersion, OpendalS3};
 
 use common::{big_enabled, cleanup_prefix, enabled, open_backend, runtime, TempDir};
 
@@ -257,7 +257,7 @@ fn upload_conflict_modes_minio() {
             &prefix,
             "conflict.txt",
             &UploadMode::Replace {
-                if_match: etag1.clone(),
+                if_match: etag1.map(ObjectVersion::from_etag),
             },
             &opts,
             &RecProgress,
@@ -273,7 +273,9 @@ fn upload_conflict_modes_minio() {
             &src,
             &prefix,
             "conflict.txt",
-            &UploadMode::Replace { if_match: etag2 },
+            &UploadMode::Replace {
+                if_match: etag2.map(ObjectVersion::from_etag),
+            },
             &opts,
             &RecProgress,
             &cancel,

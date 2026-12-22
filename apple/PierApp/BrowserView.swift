@@ -185,6 +185,14 @@ struct BrowserView: View {
         .background(.bar)
     }
 
+    /// presign을 지원하지 않는 연결에서는 nil을 넘겨 메뉴를 만들지 않는다.
+    private var presignHandler: (@MainActor (PierEntry, UInt64) -> Void)? {
+        guard model.capabilities?.presign == true else { return nil }
+        return { entry, seconds in
+            copyPresignedURL(entry: entry, expiresSecs: seconds)
+        }
+    }
+
     @ViewBuilder
     var content: some View {
         if model.entries.isEmpty {
@@ -229,9 +237,7 @@ struct BrowserView: View {
                 onUploadURLs: { urls, parent in
                     startUploads(urls, parent: parent)
                 },
-                onPresign: { entry, seconds in
-                    copyPresignedURL(entry: entry, expiresSecs: seconds)
-                },
+                onPresign: presignHandler,
                 onShowInfo: { entry in
                     showObjectInfo(entry: entry)
                 },

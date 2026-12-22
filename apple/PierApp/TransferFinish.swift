@@ -89,8 +89,15 @@ extension TransferManager {
     ) async -> PierUploadMode {
         guard !isDir else { return .replace(ifMatch: nil) }
         let entries = try? await connection.existing(parent: parent, names: [name])
-        let etag = entries?.first(where: { $0.name == name && !$0.isDir })?.etag
-        return .replace(ifMatch: etag)
+        guard let entry = entries?.first(where: { $0.name == name && !$0.isDir }) else {
+            return .replace(ifMatch: nil)
+        }
+        return .replace(
+            ifMatch: PierObjectVersion(
+                etag: entry.etag,
+                size: entry.size,
+                lastModifiedMs: entry.lastModifiedMs
+            ))
     }
 
     /// 폴더 프로미스 완료 처리. 임시 디렉터리에 받은 '<폴더 이름>'을

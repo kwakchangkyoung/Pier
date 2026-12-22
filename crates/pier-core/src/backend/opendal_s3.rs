@@ -1,12 +1,14 @@
-use std::collections::HashSet;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use opendal::options::WriteOptions;
 use opendal::services::S3;
-use opendal::{EntryMode, Metadata, Operator, Writer};
+use opendal::{EntryMode, Operator};
 
-use crate::backend::{Backend, PutOptions, WriteCondition};
+use crate::backend::opendal_util::{
+    cancelled_error, entries_to_items, item_from_metadata, put_single, put_streaming,
+};
+use crate::backend::{Backend, Capabilities, PutOptions, WriteCondition};
 use crate::config::ConnectionConfig;
 use crate::error::Error;
 use crate::item::Item;
@@ -53,49 +55,36 @@ impl OpendalS3 {
 
     /// WriteCondition을 OpenDAL WriteOptions로 변환한다.
     /// 조건부 쓰기면 capability와 무관하게 쓰기 직전 stat(HEAD)으로 조건을
-    /// 확인한다 — OpenDAL은 조건부 쓰기 capability를 모든 S3 계열 서비스에
-    /// true로 보고해, 헤더를 조용히 무시하는 백엔드를 걸러낼 수 없다.
-    /// 헤더만 믿으면 다른 클라이언트의 변경을 덮어쓰므로 SPEC 3.4(데이터
-    /// 유실 금지)를 어긴다. 조건부 헤더도 함께 보내 지원하는 백엔드에서는
-    /// stat~쓰기 사이의 경쟁까지 서버가 막게 한다.
+    /// 확인한다 — 조건부 헤더를 조용히 무시하는 S3 호환 서비스에서 다른
+    /// 클라이언트의 변경을 덮어쓰지 않기 위해서다(SPEC 3.4).
+    /// 헤더도 함께 보내 지원하는 백엔드에서는 stat~쓰기 사이의 경쟁까지
+    /// 서버가 막게 한다.
     async fn condition_options(
         &self,
         key: &str,
         condition: &WriteCondition,
     ) -> Result<WriteOptions, Error> {
-        match condition {
-            WriteCondition::Any => {}
-            WriteCondition::NotExists => match self.operator.stat(key).await {
-                Ok(_) => {
-                    return Err(Error::Conflict(format!("{key}가 이미 존재한다")));
-                }
-                Err(e) if e.kind() == opendal::ErrorKind::NotFound => {}
-                Err(e) => return Err(Error::from_opendal(e, "stat", key)),
-            },
-            WriteCondition::IfMatch(etag) => match self.operator.stat(key).await {
-                Ok(meta) => {
-                    if meta.etag() != Some(etag.as_str()) {
-                        return Err(Error::Conflict(format!("{key}의 ETag가 다르다")));
-                    }
-                }
-                Err(e) if e.kind() == opendal::ErrorKind::NotFound => {
-                    return Err(Error::Conflict(format!("{key}가 없다")));
-                }
-                Err(e) => return Err(Error::from_opendal(e, "stat", key)),
-            },
-        }
+        let existing = match self.operator.stat(key).await {
+            Ok(meta) => Some(item_from_metadata(key, &meta)),
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => None,
+            Err(e) => return Err(Error::from_opendal(e, "stat", key)),
+        };
+        condition.validate_existing(existing.as_ref(), key, self.capabilities().etag)?;
+
         let cap = self.operator.info().capability();
         let mut opts = WriteOptions::default();
-        match condition {
-            WriteCondition::Any => {}
-            WriteCondition::NotExists => {
-                if cap.write_with_if_not_exists {
-                    opts.if_not_exists = true;
+        if self.capabilities().conditional_write {
+            match condition {
+                WriteCondition::Any => {}
+                WriteCondition::NotExists => {
+                    if cap.write_with_if_not_exists {
+                        opts.if_not_exists = true;
+                    }
                 }
-            }
-            WriteCondition::IfMatch(etag) => {
-                if cap.write_with_if_match {
-                    opts.if_match = Some(etag.clone());
+                WriteCondition::IfMatch(version) => {
+                    if cap.write_with_if_match {
+                        opts.if_match = version.etag.clone();
+                    }
                 }
             }
         }
@@ -114,6 +103,19 @@ fn use_virtual_host_style(config: &ConnectionConfig) -> bool {
 }
 
 impl Backend for OpendalS3 {
+    fn capabilities(&self) -> Capabilities {
+        // S3는 현재 앱이 쓰는 모든 기능을 지원한다.
+        Capabilities {
+            presign: true,
+            multipart_resume: true,
+            server_copy: true,
+            native_rename: false,
+            etag: true,
+            storage_class: true,
+            conditional_write: true,
+        }
+    }
+
     async fn list_folder(&self, prefix: &str) -> Result<Vec<Item>, Error> {
         // 원격에서는 폴더 바로 아래 목록을 한 번에 전부 받는다.
         // S3 응답 경계를 넘는 부분 읽기는 OpenDAL 목록 순서(CommonPrefixes
@@ -146,15 +148,10 @@ impl Backend for OpendalS3 {
             .stat(key)
             .await
             .map_err(|e| Error::from_opendal(e, "stat", key))?;
-        if meta.mode() == EntryMode::DIR || key.ends_with('/') {
+        if key.ends_with('/') && meta.mode() != EntryMode::DIR {
             Ok(Item::folder(key))
         } else {
-            Ok(Item::file(
-                key,
-                meta.content_length(),
-                meta.etag().map(str::to_string),
-                last_modified_ms(&meta),
-            ))
+            Ok(item_from_metadata(key, &meta))
         }
     }
 
@@ -237,7 +234,7 @@ impl Backend for OpendalS3 {
         } else {
             wopts.chunk = Some(opts.part_size as usize);
             wopts.concurrent = opts.concurrency.max(1);
-            put_multipart(
+            put_streaming(
                 &self.operator,
                 key,
                 &mut file,
@@ -270,249 +267,6 @@ impl Backend for OpendalS3 {
     }
 }
 
-/// opendal 목록 엔트리를 Item으로 변환한다.
-/// 목록 prefix 자기 자신(폴더 마커 객체)과 빈 키는 제외하고,
-/// 같은 키가 중복으로 와도 첫 번째 것만 취한 뒤 키 순으로 정렬한다.
-fn entries_to_items(entries: Vec<opendal::Entry>, prefix: &str) -> Vec<Item> {
-    let mut seen = HashSet::with_capacity(entries.len());
-    let mut items = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let key = entry.path().trim_start_matches('/');
-        // 목록 prefix 자기 자신(폴더 마커 객체)은 제외한다.
-        if key.is_empty() || key == prefix {
-            continue;
-        }
-        // 폴더 마커 객체와 CommonPrefix가 같은 키로 둘 다 올 수 있다.
-        // 둘 다 같은 폴더이므로 첫 번째 것만 취한다(SPEC 3.2).
-        if !seen.insert(key.to_string()) {
-            continue;
-        }
-        items.push(to_item(key, entry.metadata()));
-    }
-
-    // CommonPrefixes와 Contents를 따로 반환하므로 스트림 순서가
-    // 키 순서와 다를 수 있다. 반드시 정렬한다.
-    items.sort_by(|a, b| a.key.cmp(&b.key));
-    items
-}
-
-/// opendal 엔트리의 경로·메타데이터를 Item으로 변환한다.
-fn to_item(key: &str, meta: &Metadata) -> Item {
-    if meta.mode() == EntryMode::DIR {
-        Item::folder(key)
-    } else {
-        Item::file(
-            key,
-            meta.content_length(),
-            meta.etag().map(str::to_string),
-            last_modified_ms(meta),
-        )
-    }
-}
-
-/// opendal Timestamp를 Unix epoch 밀리초로 변환한다.
-fn last_modified_ms(meta: &Metadata) -> Option<i64> {
-    meta.last_modified().map(|ts| {
-        SystemTime::from(ts)
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or_default()
-    })
-}
-
-fn cancelled_error() -> Error {
-    Error::Cancelled("업로드가 취소됐다".to_string())
-}
-
-/// 취소·실패 시 원격에 객체를 남기지 않기 위해 부분 객체를 지운다.
-async fn delete_quietly(operator: &Operator, key: &str) {
-    let _ = operator.delete(key).await;
-}
-
-/// 단일 PUT 업로드. 파일 전체를 메모리에 읽는다(≤ part_size ≤ 수십 MB).
-async fn put_single(
-    operator: &Operator,
-    key: &str,
-    file: &mut tokio::fs::File,
-    size: u64,
-    wopts: WriteOptions,
-    progress: &dyn ProgressSink,
-    cancel: &CancelToken,
-) -> Result<(), Error> {
-    use tokio::io::AsyncReadExt;
-    let mut data = Vec::with_capacity(size as usize);
-    file.read_to_end(&mut data).await.map_err(Error::from)?;
-    if cancel.is_cancelled() {
-        return Err(cancelled_error());
-    }
-    // 요청이 서버에 도달한 뒤 취소될 수 있으므로, 쓰기 future를
-    // 취소와 select로 묶고 취소가 이기면 부분 객체를 지운다.
-    let result = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            delete_quietly(operator, key).await;
-            return Err(cancelled_error());
-        }
-        r = operator.write_options(key, data, wopts) => r,
-    };
-    match result {
-        Ok(_) => {
-            if cancel.is_cancelled() {
-                // complete 응답 수신과 취소가 경주했을 수 있다.
-                delete_quietly(operator, key).await;
-                return Err(cancelled_error());
-            }
-            progress.on_progress(size, size);
-            Ok(())
-        }
-        Err(e) => Err(Error::from_opendal(e, "write", key)),
-    }
-}
-
-/// 멀티파트 업로드. part_size 크기로 파일을 나눠 쓰고 close로 완결한다.
-/// 어떤 경로로 끝나든(성공·실패·취소·호출 측 future drop) 미완료
-/// 멀티파트가 남지 않게 WriterGuard가 abort를 보장한다.
-async fn put_multipart(
-    operator: &Operator,
-    key: &str,
-    file: &mut tokio::fs::File,
-    size: u64,
-    wopts: WriteOptions,
-    progress: &dyn ProgressSink,
-    cancel: &CancelToken,
-) -> Result<(), Error> {
-    let part_size = wopts.chunk.unwrap_or(16 * 1024 * 1024) as u64;
-    let mut writer = match operator.writer_options(key, wopts).await {
-        Ok(w) => WriterGuard::new(w),
-        Err(e) => return Err(Error::from_opendal(e, "write", key)),
-    };
-
-    let mut submitted = 0u64;
-    let feed_result: Result<(), Error> = async {
-        loop {
-            if cancel.is_cancelled() {
-                return Err(cancelled_error());
-            }
-            let mut part = vec![0u8; part_size as usize];
-            let n = read_part(file, &mut part).await?;
-            if n == 0 {
-                break;
-            }
-            part.truncate(n);
-            writer
-                .write(part)
-                .await
-                .map_err(|e| Error::from_opendal(e, "write", key))?;
-            submitted += n as u64;
-            progress.on_progress(submitted, size);
-        }
-        Ok(())
-    }
-    .await;
-    if let Err(e) = feed_result {
-        let _ = writer.abort().await;
-        return Err(e);
-    }
-
-    // close도 complete 요청과 경주할 수 있으므로 취소와 select로 묶는다.
-    let closed = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            let _ = writer.abort().await;
-            delete_quietly(operator, key).await;
-            return Err(cancelled_error());
-        }
-        r = writer.close() => r,
-    };
-    match closed {
-        Ok(_) => {
-            if cancel.is_cancelled() {
-                delete_quietly(operator, key).await;
-                return Err(cancelled_error());
-            }
-            writer.disarm();
-            progress.on_progress(size, size);
-            Ok(())
-        }
-        Err(e) => {
-            let _ = writer.abort().await;
-            Err(Error::from_opendal(e, "write", key))
-        }
-    }
-}
-
-/// 파일에서 최대 buf.len() 바이트를 읽는다. 파일 끝이면 더 짧게 반환한다.
-async fn read_part(file: &mut tokio::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
-    use tokio::io::AsyncReadExt;
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = file.read(&mut buf[filled..]).await?;
-        if n == 0 {
-            break;
-        }
-        filled += n;
-    }
-    Ok(filled)
-}
-
-/// Writer를 close/abort 없이 버려질 때(호출 측 future drop, 태스크 abort)
-/// 멀티파트 업로드를 정리하는 가드. 명시적 abort/disarm 후에는 아무것도
-/// 하지 않는다.
-struct WriterGuard {
-    inner: Option<Writer>,
-}
-
-impl WriterGuard {
-    fn new(writer: Writer) -> Self {
-        Self {
-            inner: Some(writer),
-        }
-    }
-
-    async fn write(&mut self, bs: Vec<u8>) -> opendal::Result<()> {
-        self.inner
-            .as_mut()
-            .expect("writer는 abort 후에 쓸 수 없다")
-            .write(bs)
-            .await
-    }
-
-    async fn close(&mut self) -> opendal::Result<Metadata> {
-        self.inner
-            .as_mut()
-            .expect("writer는 abort 후에 닫을 수 없다")
-            .close()
-            .await
-    }
-
-    async fn abort(&mut self) -> opendal::Result<()> {
-        match self.inner.take() {
-            Some(mut w) => w.abort().await,
-            None => Ok(()),
-        }
-    }
-
-    /// close 성공 후 호출. 이후 drop돼도 abort하지 않는다.
-    fn disarm(&mut self) {
-        self.inner = None;
-    }
-}
-
-impl Drop for WriterGuard {
-    fn drop(&mut self) {
-        if let Some(mut writer) = self.inner.take() {
-            // 런타임이 살아 있으면 abort를 백그라운드로 보낸다.
-            // 태스크 abort 등으로 이미 종료 중이면 best-effort로 포기한다
-            // (이 경우 서버 측 MPU 수명주기 규칙이 최종 정리를 맡는다).
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = writer.abort().await;
-                });
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +276,7 @@ mod tests {
         ConnectionConfig {
             id: "test".to_string(),
             display_name: "테스트".to_string(),
+            protocol: crate::config::Protocol::S3,
             provider: Provider::Aws,
             endpoint: None,
             region: "ap-northeast-2".to_string(),

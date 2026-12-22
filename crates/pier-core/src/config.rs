@@ -1,6 +1,30 @@
 use crate::error::Error;
 use crate::transfer::TransferOptions;
 
+/// 연결 프로토콜. Phase 8에서는 S3만 열 수 있고,
+/// Phase 9에서 SFTP/FTP/WebDAV가 여기에 추가된다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    S3,
+}
+
+impl Protocol {
+    /// 저장·FFI에서 쓰는 안정적인 문자열.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::S3 => "s3",
+        }
+    }
+
+    /// 저장된 문자열을 프로토콜로 해석한다. 알 수 없으면 None.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "s3" => Some(Self::S3),
+            _ => None,
+        }
+    }
+}
+
 /// 서비스 종류. 프리셋과 1:1로 대응한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
@@ -193,6 +217,8 @@ fn valid_r2_account_id(account_id: &str) -> bool {
 pub struct ConnectionConfig {
     pub id: String,
     pub display_name: String,
+    /// 연결 프로토콜. 현재는 S3만 지원한다.
+    pub protocol: Protocol,
     pub provider: Provider,
     pub endpoint: Option<String>,
     pub region: String,
@@ -214,6 +240,13 @@ impl ConnectionConfig {
     /// 버킷·엔드포인트·리전처럼 비밀이 아닌 값만 넣고
     /// access key·secret은 절대 넣지 않는다.
     pub fn validate(&self) -> Result<(), Error> {
+        match self.protocol {
+            Protocol::S3 => self.validate_s3(),
+        }
+    }
+
+    /// S3 연결의 버킷·리전·엔드포인트·자격증명 입력을 검사한다.
+    fn validate_s3(&self) -> Result<(), Error> {
         validate_bucket(&self.bucket)?;
         if self.region.trim().is_empty() {
             return Err(Error::Other("리전이 비어 있습니다".to_string()));
@@ -309,6 +342,7 @@ mod tests {
         ConnectionConfig {
             id: "test".to_string(),
             display_name: "테스트".to_string(),
+            protocol: Protocol::S3,
             provider: Provider::Aws,
             endpoint: None,
             region: "ap-northeast-2".to_string(),

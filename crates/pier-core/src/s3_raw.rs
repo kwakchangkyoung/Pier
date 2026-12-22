@@ -165,12 +165,19 @@ impl S3Raw {
                 Err(Error::NotFound(_)) => Ok(()),
                 Err(e) => Err(e),
             },
-            WriteCondition::IfMatch(etag) => match self.head_etag(key).await {
-                Ok(Some(remote)) if remote == *etag => Ok(()),
-                Ok(_) => Err(Error::Conflict(format!("{key}의 ETag가 다르다"))),
-                Err(Error::NotFound(_)) => Err(Error::Conflict(format!("{key}가 없다"))),
-                Err(e) => Err(e),
-            },
+            WriteCondition::IfMatch(version) => {
+                // S3는 안정적인 ETag를 제공하므로 ETag 없는 버전 비교는
+                // 안전하게 충돌로 처리한다(크기+mtime 대체는 범용 백엔드용).
+                let Some(expected) = version.etag.as_deref() else {
+                    return Err(Error::Conflict(format!("{key}의 ETag를 알 수 없다")));
+                };
+                match self.head_etag(key).await {
+                    Ok(Some(remote)) if remote == expected => Ok(()),
+                    Ok(_) => Err(Error::Conflict(format!("{key}의 ETag가 다르다"))),
+                    Err(Error::NotFound(_)) => Err(Error::Conflict(format!("{key}가 없다"))),
+                    Err(e) => Err(e),
+                }
+            }
         }
     }
 
@@ -403,12 +410,14 @@ impl S3Raw {
             WriteCondition::NotExists => {
                 headers.insert(IF_NONE_MATCH, HeaderValue::from_static("*"));
             }
-            WriteCondition::IfMatch(etag) => {
-                headers.insert(
-                    IF_MATCH,
-                    HeaderValue::from_str(etag)
-                        .map_err(|e| Error::Other(format!("ETag 헤더 오류: {e}")))?,
-                );
+            WriteCondition::IfMatch(version) => {
+                if let Some(etag) = version.etag.as_deref() {
+                    headers.insert(
+                        IF_MATCH,
+                        HeaderValue::from_str(etag)
+                            .map_err(|e| Error::Other(format!("ETag 헤더 오류: {e}")))?,
+                    );
+                }
             }
         }
         let query = vec![("uploadId".to_string(), upload_id.to_string())];
@@ -923,6 +932,7 @@ mod tests {
         let config = |endpoint: Option<&str>, path_style: bool, bucket: &str| ConnectionConfig {
             id: "t".to_string(),
             display_name: "t".to_string(),
+            protocol: crate::config::Protocol::S3,
             provider: crate::config::Provider::Custom,
             endpoint: endpoint.map(str::to_string),
             region: "us-east-1".to_string(),

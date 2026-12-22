@@ -123,8 +123,9 @@ final class UploadController {
             }
             switch choice {
             case .replace:
-                // 확인 시점 ETag로 조건부 대치. 폴더는 ETag가 없어 무조건 대치가 된다.
-                modes.append(.replace(ifMatch: existing.etag))
+                // 확인 시점의 객체 버전으로 조건부 대치. ETag가 없는 백엔드는
+                // 코어가 크기+수정 시각을 비교한다. 폴더는 무조건 대치다.
+                modes.append(.replace(ifMatch: Self.objectVersion(for: existing)))
             case .keepBoth:
                 modes.append(.keepBoth)
             case .skip:
@@ -215,4 +216,13 @@ final class UploadController {
     private nonisolated static func pathKey(_ url: URL) -> String {
         url.standardizedFileURL.path
     }
+    /// 충돌 확인 시점의 원격 객체 버전을 만든다.
+    private static func objectVersion(for entry: PierEntry) -> PierObjectVersion {
+        PierObjectVersion(
+            etag: entry.etag,
+            size: entry.size,
+            lastModifiedMs: entry.lastModifiedMs
+        )
+    }
+
 }

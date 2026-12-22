@@ -5,6 +5,8 @@ import Foundation
 struct SavedConnection: Codable, Identifiable, Hashable {
     var id: UUID
     var displayName: String
+    /// 연결 프로토콜. 기존 connections.json에는 없으므로 디코딩 기본값은 "s3"다.
+    var protocolId: String
     /// 서비스 프리셋 id ("aws", "r2", "wasabi", "minio", "custom").
     /// 이전 버전의 provider 문자열과 같은 값이라 그대로 읽힌다.
     var provider: String
@@ -22,6 +24,64 @@ struct SavedConnection: Codable, Identifiable, Hashable {
     var chunkSizeMb: UInt32?
     var concurrency: UInt32?
 
+    private enum CodingKeys: String, CodingKey {
+        case id, displayName, provider, accountId, endpoint, region, bucket, prefix
+        case pathStyle, accessKeyId, canWrite, chunkSizeMb, concurrency
+        case protocolId = "protocol"
+    }
+
+    /// 커스텀 디코딩 init을 추가하면서 사라진 memberwise init을 유지한다.
+    init(
+        id: UUID,
+        displayName: String,
+        protocolId: String,
+        provider: String,
+        accountId: String?,
+        endpoint: String?,
+        region: String,
+        bucket: String,
+        prefix: String?,
+        pathStyle: Bool,
+        accessKeyId: String,
+        canWrite: Bool?,
+        chunkSizeMb: UInt32?,
+        concurrency: UInt32?
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.protocolId = protocolId
+        self.provider = provider
+        self.accountId = accountId
+        self.endpoint = endpoint
+        self.region = region
+        self.bucket = bucket
+        self.prefix = prefix
+        self.pathStyle = pathStyle
+        self.accessKeyId = accessKeyId
+        self.canWrite = canWrite
+        self.chunkSizeMb = chunkSizeMb
+        self.concurrency = concurrency
+    }
+
+    /// 이전 버전 JSON에는 protocol 필드가 없으므로 "s3"로 읽는다.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        protocolId = try container.decodeIfPresent(String.self, forKey: .protocolId) ?? "s3"
+        provider = try container.decode(String.self, forKey: .provider)
+        accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
+        endpoint = try container.decodeIfPresent(String.self, forKey: .endpoint)
+        region = try container.decode(String.self, forKey: .region)
+        bucket = try container.decode(String.self, forKey: .bucket)
+        prefix = try container.decodeIfPresent(String.self, forKey: .prefix)
+        pathStyle = try container.decode(Bool.self, forKey: .pathStyle)
+        accessKeyId = try container.decode(String.self, forKey: .accessKeyId)
+        canWrite = try container.decodeIfPresent(Bool.self, forKey: .canWrite)
+        chunkSizeMb = try container.decodeIfPresent(UInt32.self, forKey: .chunkSizeMb)
+        concurrency = try container.decodeIfPresent(UInt32.self, forKey: .concurrency)
+    }
+
     /// provider id에 대응하는 코어 프리셋. 알 수 없는 id면 nil(사용자 지정처럼 취급).
     var preset: PierPreset? {
         presets().first { $0.id == provider }
@@ -37,6 +97,7 @@ struct SavedConnection: Codable, Identifiable, Hashable {
         SavedConnection(
             id: UUID(),
             displayName: "",
+            protocolId: "s3",
             provider: "aws",
             accountId: nil,
             endpoint: nil,
@@ -95,6 +156,7 @@ struct SavedConnection: Codable, Identifiable, Hashable {
         }
 
         return PierConfig(
+            protocol: protocolId,
             provider: provider,
             endpoint: endpointValue,
             region: regionName,

@@ -59,6 +59,7 @@ pub enum ErrorKind {
     NotFound,
     Conflict,
     Cancelled,
+    Unsupported,
     Other,
 }
 
@@ -933,6 +934,7 @@ fn job_error(err: &Error) -> JobError {
         Error::NotFound(_) => ErrorKind::NotFound,
         Error::Conflict(_) => ErrorKind::Conflict,
         Error::Cancelled(_) => ErrorKind::Cancelled,
+        Error::Unsupported(_) => ErrorKind::Unsupported,
         Error::Other(_) => ErrorKind::Other,
     };
     JobError {

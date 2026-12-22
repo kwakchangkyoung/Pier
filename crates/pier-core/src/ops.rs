@@ -116,10 +116,20 @@ pub async fn rename<B: Backend>(
         return Err(Error::Conflict(format!("{to_key}가 이미 존재한다")));
     }
 
-    if is_dir {
-        rename_folder(backend, store, key, &to_key).await
+    let caps = backend.capabilities();
+    if caps.native_rename {
+        rename_native(backend, store, key, &to_key, is_dir).await
     } else {
-        rename_file(backend, store, key, &to_key).await
+        if !caps.server_copy {
+            return Err(Error::Unsupported(
+                "이 백엔드는 이름 변경에 필요한 복사를 지원하지 않습니다".to_string(),
+            ));
+        }
+        if is_dir {
+            rename_folder(backend, store, key, &to_key).await
+        } else {
+            rename_file(backend, store, key, &to_key).await
+        }
     }
 }
 
@@ -206,6 +216,27 @@ async fn current_item<B: Backend>(backend: &B, key: &str, is_dir: bool) -> Resul
     } else {
         backend.stat(key).await
     }
+}
+
+/// 네이티브 이름 변경·이동. 파일시스템형 백엔드에서는 rename 한 번이
+/// 파일과 폴더(하위 포함)를 원자적으로 옮기므로 pending_ops 저널이 필요 없다.
+async fn rename_native<B: Backend>(
+    backend: &B,
+    store: &Mutex<MetadataStore>,
+    from: &str,
+    to: &str,
+    is_dir: bool,
+) -> Result<Item, Error> {
+    backend.rename(from, to).await?;
+    let item = if is_dir {
+        Item::folder(to)
+    } else {
+        backend.stat(to).await?
+    };
+    let mut store = lock(store)?;
+    store.remove_item(from)?;
+    store.upsert_item(&item, now_ms())?;
+    Ok(item)
 }
 
 /// 파일 이름 변경·이동. copy 성공 후에만 원본을 지운다(SPEC 3.3).
@@ -526,6 +557,14 @@ mod tests {
     }
 
     impl Backend for FakeBackend {
+        fn capabilities(&self) -> crate::backend::Capabilities {
+            // FakeBackend는 copy+delete로 이름 변경을 검증하는 S3형 백엔드다.
+            crate::backend::Capabilities {
+                server_copy: true,
+                ..Default::default()
+            }
+        }
+
         async fn list_folder(&self, prefix: &str) -> Result<Vec<Item>, Error> {
             let state = self.state.lock().unwrap();
             let prefix = key::normalize_prefix(prefix);

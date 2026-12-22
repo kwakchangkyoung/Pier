@@ -1,4 +1,7 @@
+pub mod any;
+pub mod opendal_generic;
 pub mod opendal_s3;
+pub(crate) mod opendal_util;
 
 use std::future::Future;
 use std::path::Path;
@@ -8,6 +11,94 @@ use crate::error::Error;
 use crate::item::Item;
 use crate::transfer::{CancelToken, ProgressSink};
 
+/// 백엔드가 제공하는 기능 목록 (SPEC Phase 8).
+/// false라고 해서 해당 연결을 열 수 없다는 뜻은 아니며, 각 분기가
+/// 대체 경로를 쓰거나 명확한 Unsupported 오류를 돌려준다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// presigned GET URL 지원. false면 FFI presign이 Unsupported를 반환하고
+    /// Swift는 "Presigned URL 복사" 메뉴를 숨긴다.
+    pub presign: bool,
+    /// S3 멀티파트 업로드 ID를 저장해 이어올리기/abort를 할 수 있는지.
+    /// false면 대기열이 S3Raw 대신 Backend::put_file만 쓴다.
+    pub multipart_resume: bool,
+    /// 서버/서비스 측 복사 지원. false이고 native_rename도 false면
+    /// ops::rename은 copy+delete 경로를 시도하지 않고 Unsupported를 반환한다.
+    pub server_copy: bool,
+    /// 원자적 이름 변경 지원. true면 ops::rename이 파일·폴더 모두
+    /// Backend::rename 한 번으로 처리하고 pending_ops 저널을 쓰지 않는다.
+    pub native_rename: bool,
+    /// 안정적인 콘텐츠 ETag 제공. false면 WriteCondition::IfMatch 비교가
+    /// 크기 + 최종 수정 시각을 쓰고, Swift는 ETag 줄을 숨긴다.
+    pub etag: bool,
+    /// 스토리지 클래스 조회 지원. false면 FFI object info의 값이 None이고
+    /// Swift는 스토리지 클래스 줄을 숨긴다.
+    pub storage_class: bool,
+    /// 조건부 쓰기 헤더(If-Match/If-None-Match 계열) 지원.
+    /// false여도 쓰기 직전 stat 비교는 항상 하고, true일 때만 헤더를 붙인다.
+    pub conditional_write: bool,
+}
+
+impl Default for Capabilities {
+    /// 새 백엔드가 실수로 기능을 광고하지 않게 모두 false가 기본값이다.
+    fn default() -> Self {
+        Self {
+            presign: false,
+            multipart_resume: false,
+            server_copy: false,
+            native_rename: false,
+            etag: false,
+            storage_class: false,
+            conditional_write: false,
+        }
+    }
+}
+
+/// 사용자가 목록에서 본 객체의 버전. 덮어쓰기 전 이 값과 같은지 비교한다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectVersion {
+    /// ETag가 있으면 우선 사용하는 불투명 콘텐츠 버전.
+    pub etag: Option<String>,
+    /// ETag가 없는 백엔드의 대체 비교에 쓰는 크기.
+    pub size: Option<u64>,
+    /// ETag가 없는 백엔드의 대체 비교에 쓰는 최종 수정 시각(ms).
+    pub last_modified_ms: Option<i64>,
+}
+
+impl ObjectVersion {
+    /// ETag만 아는 경우의 테스트·S3 경로용 버전을 만든다.
+    pub fn from_etag(etag: impl Into<String>) -> Self {
+        Self {
+            etag: Some(etag.into()),
+            size: None,
+            last_modified_ms: None,
+        }
+    }
+
+    /// Item의 현재 메타데이터로 버전을 만든다.
+    pub fn from_item(item: &Item) -> Self {
+        Self {
+            etag: item.etag.clone(),
+            size: Some(item.size),
+            last_modified_ms: item.last_modified_ms,
+        }
+    }
+
+    /// 원격 item이 이 버전과 같은지 비교한다.
+    /// use_etag이고 양쪽에 ETag가 있으면 ETag만 비교한다. 그 외에는
+    /// 크기 + 최종 수정 시각을 함께 비교한다(SPEC Phase 8).
+    pub fn matches(&self, item: &Item, use_etag: bool) -> bool {
+        if use_etag {
+            if let (Some(expected), Some(actual)) = (&self.etag, &item.etag) {
+                return expected == actual;
+            }
+        }
+        self.size == Some(item.size)
+            && self.last_modified_ms.is_some()
+            && self.last_modified_ms == item.last_modified_ms
+    }
+}
+
 /// put_file의 조건부 쓰기 조건 (SPEC 3.4).
 #[derive(Debug, Clone)]
 pub enum WriteCondition {
@@ -15,10 +106,41 @@ pub enum WriteCondition {
     Any,
     /// 대상이 없어야 한다(If-None-Match: *). 이미 있으면 Error::Conflict.
     NotExists,
-    /// 대상 ETag가 이 값과 같아야 한다(If-Match). 다르거나 없으면
-    /// Error::Conflict. 조건부 헤더 지원 여부와 무관하게 쓰기 직전
-    /// stat으로 ETag를 항상 비교한다.
-    IfMatch(String),
+    /// 사용자가 본 객체 버전과 같아야 한다. 다르거나 없으면 Error::Conflict.
+    /// 조건부 헤더 지원 여부와 무관하게 쓰기 직전 stat으로 항상 비교한다.
+    IfMatch(ObjectVersion),
+}
+
+impl WriteCondition {
+    /// 쓰기 직전 stat 결과가 이 조건을 만족하는지 검사한다.
+    /// existing=None은 대상 객체가 없다는 뜻이다.
+    pub fn validate_existing(
+        &self,
+        existing: Option<&Item>,
+        key: &str,
+        use_etag: bool,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Any => Ok(()),
+            Self::NotExists => {
+                if existing.is_some() {
+                    Err(Error::Conflict(format!("{key}가 이미 존재한다")))
+                } else {
+                    Ok(())
+                }
+            }
+            Self::IfMatch(version) => {
+                let Some(item) = existing else {
+                    return Err(Error::Conflict(format!("{key}가 없다")));
+                };
+                if version.matches(item, use_etag) {
+                    Ok(())
+                } else {
+                    Err(Error::Conflict(format!("{key}의 내용이 변경됐다")))
+                }
+            }
+        }
+    }
 }
 
 /// put_file 옵션.
@@ -37,6 +159,11 @@ pub struct PutOptions {
 /// 경로·키는 모두 연결 루트 기준 상대 키이며, 폴더는 끝에 '/'가 붙는다.
 #[allow(async_fn_in_trait)]
 pub trait Backend {
+    /// 이 백엔드의 기능 목록. 목록·전송·FFI/UI 분기가 이 값을 본다.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
     /// prefix(폴더 키, 루트는 "") 바로 아래 전체 항목을 키의 UTF-8 바이트
     /// 오름차순으로 반환한다(비재귀). 자기 자신 마커는 제외하고, 같은 키가
     /// 중복으로 와도 하나로 병합한다(SPEC 3.2).
@@ -69,8 +196,8 @@ pub trait Backend {
     ) -> impl Future<Output = Result<Vec<u8>, Error>> + Send + 'a {
         let _ = (key, offset, len);
         async move {
-            Err(Error::Other(
-                "이 백엔드는 범위 읽기를 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 범위 읽기를 지원하지 않습니다".to_string(),
             ))
         }
     }
@@ -83,8 +210,8 @@ pub trait Backend {
     ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
         let _ = key;
         async move {
-            Err(Error::Other(
-                "이 백엔드는 폴더 생성을 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 폴더 생성을 지원하지 않습니다".to_string(),
             ))
         }
     }
@@ -98,8 +225,24 @@ pub trait Backend {
     ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
         let _ = (from, to);
         async move {
-            Err(Error::Other(
-                "이 백엔드는 서버 측 복사를 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 서버 측 복사를 지원하지 않습니다".to_string(),
+            ))
+        }
+    }
+
+    /// 원자적 이름 변경·이동. 폴더를 지원하는 서비스는 하위 내용까지 함께
+    /// 옮겨야 한다. 기본은 미지원이며, 이 경우 ops::rename이 copy+delete로
+    /// 대체할지 결정한다.
+    fn rename<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
+        let _ = (from, to);
+        async move {
+            Err(Error::Unsupported(
+                "이 백엔드는 원자적 이름 변경을 지원하지 않습니다".to_string(),
             ))
         }
     }
@@ -112,8 +255,8 @@ pub trait Backend {
     ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
         let _ = keys;
         async move {
-            Err(Error::Other(
-                "이 백엔드는 삭제를 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 삭제를 지원하지 않습니다".to_string(),
             ))
         }
     }
@@ -126,8 +269,8 @@ pub trait Backend {
     ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
         let _ = (key, data);
         async move {
-            Err(Error::Other(
-                "이 백엔드는 쓰기를 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 쓰기를 지원하지 않습니다".to_string(),
             ))
         }
     }
@@ -150,8 +293,8 @@ pub trait Backend {
     ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
         let _ = (key, src, opts, progress, cancel);
         async move {
-            Err(Error::Other(
-                "이 백엔드는 업로드를 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 업로드를 지원하지 않습니다".to_string(),
             ))
         }
     }
@@ -166,8 +309,8 @@ pub trait Backend {
     ) -> impl Future<Output = Result<String, Error>> + Send + 'a {
         let _ = (key, expires);
         async move {
-            Err(Error::Other(
-                "이 백엔드는 presign을 지원하지 않는다".to_string(),
+            Err(Error::Unsupported(
+                "이 백엔드는 presign을 지원하지 않습니다".to_string(),
             ))
         }
     }

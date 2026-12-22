@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use pier_core::backend::WriteCondition;
+use pier_core::backend::{ObjectVersion, WriteCondition};
 use pier_core::error::Error;
 use pier_core::metadata::MetadataStore;
 use pier_core::s3_raw::{abort_upload, upload_resumable, ResumableUpload, S3Raw};
@@ -352,7 +352,7 @@ fn complete_conditional_conflict() {
             &raw,
             &src,
             &key,
-            WriteCondition::IfMatch("\"deadbeef\"".to_string()),
+            WriteCondition::IfMatch(ObjectVersion::from_etag("\"deadbeef\"")),
             &opts,
             &mut state,
             &RecSink::new(),
@@ -532,7 +532,7 @@ fn resume_conflict_after_remote_change_minio() {
             &raw,
             &src,
             &key,
-            WriteCondition::IfMatch(etag.clone()),
+            WriteCondition::IfMatch(ObjectVersion::from_etag(etag.clone())),
             SIZE as u64 / 2,
         )
         .await;
@@ -550,7 +550,7 @@ fn resume_conflict_after_remote_change_minio() {
             &raw,
             &src,
             &key,
-            WriteCondition::IfMatch(etag),
+            WriteCondition::IfMatch(ObjectVersion::from_etag(etag)),
             &opts,
             &mut resume_state,
             &RecSink::new(),

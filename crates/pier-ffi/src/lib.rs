@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use pier_core::config::{ConnectionConfig, Provider};
+use pier_core::config::{ConnectionConfig, Protocol, Provider};
 use pier_core::enumerate::Connection as CoreConnection;
 use pier_core::item::Item as CoreItem;
 use pier_core::queue::{
@@ -14,7 +14,7 @@ use pier_core::transfer::{
     TransferOptions, UploadMode as CoreUploadMode,
 };
 use pier_core::Error as CoreError;
-use pier_core::{Backend, OpendalS3};
+use pier_core::{AnyBackend, Backend, ObjectVersion};
 
 uniffi::setup_scaffolding!();
 
@@ -52,6 +52,8 @@ where
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PierConfig {
+    /// 연결 프로토콜. 현재는 "s3"만 허용하고 Phase 9에서 확장한다.
+    pub protocol: String,
     /// "aws"|"r2"|"wasabi"|"minio"|"custom". 커스텀/없음은 "custom".
     pub provider: String,
     pub endpoint: Option<String>,
@@ -90,6 +92,26 @@ pub struct PierChanges {
     pub removed: Vec<String>,
 }
 
+/// 백엔드 기능 목록. Swift는 이 값으로 메뉴와 정보 표시를 숨긴다.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PierCapabilities {
+    pub presign: bool,
+    pub multipart_resume: bool,
+    pub server_copy: bool,
+    pub native_rename: bool,
+    pub etag: bool,
+    pub storage_class: bool,
+    pub conditional_write: bool,
+}
+
+/// 사용자가 목록에서 본 객체 버전. 덮어쓰기 전 같은 객체인지 비교한다.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PierObjectVersion {
+    pub etag: Option<String>,
+    pub size: Option<u64>,
+    pub last_modified_ms: Option<i64>,
+}
+
 /// 폴더 다운로드 결과.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PierFolderDownload {
@@ -126,7 +148,7 @@ pub enum PierUploadMode {
     /// 대상이 이미 있으면 Conflict 오류.
     Fail,
     /// 덮어쓴다. if_match가 있으면 그 ETag와 현재 ETag가 같을 때만 쓴다.
-    Replace { if_match: Option<String> },
+    Replace { if_match: Option<PierObjectVersion> },
     /// 비어 있는 이름(`이름 (2).확장자`…)을 골라 함께 올린다.
     KeepBoth,
 }
@@ -176,6 +198,7 @@ pub enum PierErrorKind {
     NotFound,
     Conflict,
     Cancelled,
+    Unsupported,
     Other,
 }
 
@@ -211,10 +234,11 @@ pub struct PierJob {
 }
 
 /// 객체 정보 조회 결과. stat 항목과 스토리지 클래스.
+/// 스토리지 클래스를 지원하지 않는 백엔드에서는 None이다.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PierObjectInfo {
     pub entry: PierEntry,
-    pub storage_class: String,
+    pub storage_class: Option<String>,
 }
 
 /// 코어 로그 레벨. Info 이상만 싱크로 전달된다.
@@ -233,6 +257,7 @@ pub enum PierError {
     NotFound { message: String },
     Conflict { message: String },
     Cancelled { message: String },
+    Unsupported { message: String },
     Other { message: String },
 }
 
@@ -244,6 +269,7 @@ impl std::fmt::Display for PierError {
             Self::NotFound { message } => write!(f, "not found: {message}"),
             Self::Conflict { message } => write!(f, "conflict: {message}"),
             Self::Cancelled { message } => write!(f, "cancelled: {message}"),
+            Self::Unsupported { message } => write!(f, "unsupported: {message}"),
             Self::Other { message } => write!(f, "{message}"),
         }
     }
@@ -260,6 +286,7 @@ impl From<CoreError> for PierError {
             CoreError::NotFound(_) => Self::NotFound { message },
             CoreError::Conflict(_) => Self::Conflict { message },
             CoreError::Cancelled(_) => Self::Cancelled { message },
+            CoreError::Unsupported(_) => Self::Unsupported { message },
             CoreError::Other(_) => Self::Other { message },
         }
     }
@@ -328,6 +355,7 @@ fn pier_job_error(err: JobError) -> PierJobError {
         ErrorKind::NotFound => PierErrorKind::NotFound,
         ErrorKind::Conflict => PierErrorKind::Conflict,
         ErrorKind::Cancelled => PierErrorKind::Cancelled,
+        ErrorKind::Unsupported => PierErrorKind::Unsupported,
         ErrorKind::Other => PierErrorKind::Other,
     };
     PierJobError {
@@ -340,7 +368,13 @@ fn pier_job_error(err: JobError) -> PierJobError {
 fn core_upload_mode(mode: PierUploadMode) -> CoreUploadMode {
     match mode {
         PierUploadMode::Fail => CoreUploadMode::Fail,
-        PierUploadMode::Replace { if_match } => CoreUploadMode::Replace { if_match },
+        PierUploadMode::Replace { if_match } => CoreUploadMode::Replace {
+            if_match: if_match.map(|version| ObjectVersion {
+                etag: version.etag,
+                size: version.size,
+                last_modified_ms: version.last_modified_ms,
+            }),
+        },
         PierUploadMode::KeepBoth => CoreUploadMode::KeepBoth,
     }
 }
@@ -443,11 +477,12 @@ impl PierCancelToken {
 
 #[derive(uniffi::Object)]
 pub struct PierConnection {
-    conn: Arc<CoreConnection<OpendalS3>>,
+    conn: Arc<CoreConnection<AnyBackend>>,
     /// presign·storage class·멀티파트 정리용 원시 S3 백엔드.
-    raw: Arc<S3Raw>,
+    /// S3 연결에만 존재한다.
+    raw: Option<Arc<S3Raw>>,
     /// 연결당 최대 3개 작업의 전송 대기열.
-    queue: TransferQueue<OpendalS3>,
+    queue: TransferQueue<AnyBackend>,
     /// 연결 설정에서 만든 전송 옵션(직접 전송·대기열 공용).
     opts: TransferOptions,
     /// metadata.sqlite와 previews/의 부모 디렉터리.
@@ -467,9 +502,15 @@ impl PierConnection {
         secret_access_key: String,
         cache_dir: String,
     ) -> Result<Arc<Self>, PierError> {
+        let Some(protocol) = Protocol::parse(&config.protocol) else {
+            return Err(PierError::Other {
+                message: format!("알 수 없는 프로토콜입니다: {}", config.protocol),
+            });
+        };
         let core_config = ConnectionConfig {
             id: String::new(),
             display_name: config.bucket.clone(),
+            protocol,
             provider: core_provider(&config.provider),
             endpoint: config.endpoint,
             region: config.region,
@@ -487,25 +528,30 @@ impl PierConnection {
         // 대기열 작업이 공유 런타임 위에서 돌도록 enter 안에서 만든다.
         let _guard = rt.enter();
         let cache_dir = PathBuf::from(cache_dir);
-        let conn = Arc::new(CoreConnection::open(
+        let conn = Arc::new(CoreConnection::open_any(
             &core_config,
             &secret_access_key,
             &cache_dir,
         )?);
-        let mut raw = S3Raw::new(&core_config, &secret_access_key)?;
-        raw.set_metadata_store(conn.metadata_store());
-        let raw = Arc::new(raw);
-        let queue = TransferQueue::new(Arc::clone(&conn), opts, Some(Arc::clone(&raw)))?;
+        let raw = if conn.backend().capabilities().multipart_resume {
+            let mut raw = S3Raw::new(&core_config, &secret_access_key)?;
+            raw.set_metadata_store(conn.metadata_store());
+            Some(Arc::new(raw))
+        } else {
+            None
+        };
+        let queue = TransferQueue::new(Arc::clone(&conn), opts, raw.clone())?;
 
         // 이전 실행에서 abort하지 못한 멀티파트 업로드를 정리한다.
         // 실패해도 연결 열기는 성공 — 범주만 로그(SPEC 4.6).
-        let cleanup_raw = Arc::clone(&raw);
-        let store = conn.metadata_store();
-        drop(rt.spawn(async move {
-            if let Err(e) = cleanup_raw.cleanup_pending_uploads(store.as_ref()).await {
-                log::warn!("미완료 멀티파트 업로드 정리 실패 ({})", e.category());
-            }
-        }));
+        if let Some(cleanup_raw) = raw.clone() {
+            let store = conn.metadata_store();
+            drop(rt.spawn(async move {
+                if let Err(e) = cleanup_raw.cleanup_pending_uploads(store.as_ref()).await {
+                    log::warn!("미완료 멀티파트 업로드 정리 실패 ({})", e.category());
+                }
+            }));
+        }
 
         Ok(Arc::new(Self {
             conn,
@@ -514,6 +560,20 @@ impl PierConnection {
             opts,
             cache_dir,
         }))
+    }
+
+    /// 연결된 백엔드의 기능 목록.
+    pub fn capabilities(&self) -> PierCapabilities {
+        let caps = self.conn.backend().capabilities();
+        PierCapabilities {
+            presign: caps.presign,
+            multipart_resume: caps.multipart_resume,
+            server_copy: caps.server_copy,
+            native_rename: caps.native_rename,
+            etag: caps.etag,
+            storage_class: caps.storage_class,
+            conditional_write: caps.conditional_write,
+        }
     }
 
     /// 원격 루트 목록 조회 + 쓰기 권한(임시 객체 쓰기/삭제) 확인.
@@ -803,6 +863,11 @@ impl PierConnection {
     /// 만료는 1초~7일(604,800초)이다.
     /// 반환된 URL 전체(서명 포함)는 로그에 남기지 않는다(SPEC 4.6).
     pub async fn presign(&self, key: String, expires_secs: u64) -> Result<String, PierError> {
+        if !self.conn.backend().capabilities().presign {
+            return Err(PierError::Unsupported {
+                message: "이 연결은 presigned URL을 지원하지 않습니다".to_string(),
+            });
+        }
         let conn = Arc::clone(&self.conn);
         let expires = Duration::from_secs(expires_secs);
         run_core(async move { conn.backend().presign_read(&key, expires).await }).await
@@ -811,10 +876,13 @@ impl PierConnection {
     /// 객체 정보(메타데이터 + 스토리지 클래스)를 조회한다.
     pub async fn info(&self, key: String) -> Result<PierObjectInfo, PierError> {
         let conn = Arc::clone(&self.conn);
-        let raw = Arc::clone(&self.raw);
+        let raw = self.raw.clone();
         let (item, storage_class) = run_core(async move {
             let item = conn.stat(&key).await?;
-            let storage_class = raw.head_storage_class(&key).await?;
+            let storage_class = match raw {
+                Some(raw) => Some(raw.head_storage_class(&key).await?),
+                None => None,
+            };
             Ok((item, storage_class))
         })
         .await?;

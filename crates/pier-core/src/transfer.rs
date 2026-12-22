@@ -19,7 +19,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
-use crate::backend::{Backend, PutOptions, WriteCondition};
+use crate::backend::{Backend, ObjectVersion, PutOptions, WriteCondition};
 use crate::error::Error;
 use crate::ignore;
 use crate::item::Item;
@@ -925,7 +925,7 @@ pub enum UploadMode {
     Fail,
     /// 덮어쓴다. `if_match`가 Some이면 그 ETag와 현재 ETag가 같을 때만
     /// 쓰고, 다르거나 없으면 Error::Conflict. None이면 무조건 덮어쓴다.
-    Replace { if_match: Option<String> },
+    Replace { if_match: Option<ObjectVersion> },
     /// 비어 있는 이름(`이름 (2).확장자`…)을 골라 함께 올린다.
     KeepBoth,
 }
@@ -1229,7 +1229,7 @@ pub(crate) fn mode_condition(mode: &UploadMode) -> WriteCondition {
     match mode {
         UploadMode::Fail | UploadMode::KeepBoth => WriteCondition::NotExists,
         UploadMode::Replace { if_match } => match if_match {
-            Some(etag) => WriteCondition::IfMatch(etag.clone()),
+            Some(version) => WriteCondition::IfMatch(version.clone()),
             None => WriteCondition::Any,
         },
     }
@@ -2348,9 +2348,10 @@ mod tests {
                             return Err(Error::Conflict(format!("{key}가 이미 있다")));
                         }
                     }
-                    WriteCondition::IfMatch(etag) => {
-                        let ok =
-                            objects.get(key).and_then(|i| i.etag.as_deref()) == Some(etag.as_str());
+                    WriteCondition::IfMatch(version) => {
+                        let ok = objects
+                            .get(key)
+                            .is_some_and(|item| version.matches(item, true));
                         if !ok {
                             return Err(Error::Conflict(format!("{key}의 ETag가 다르다")));
                         }
@@ -2487,7 +2488,7 @@ mod tests {
             "docs/",
             "a.txt",
             &UploadMode::Replace {
-                if_match: Some("e1".to_string()),
+                if_match: Some(ObjectVersion::from_etag("e1")),
             },
             &opts,
             &RecProgress::default(),
@@ -2503,7 +2504,7 @@ mod tests {
             "docs/",
             "a.txt",
             &UploadMode::Replace {
-                if_match: Some("e0".to_string()),
+                if_match: Some(ObjectVersion::from_etag("e0")),
             },
             &opts,
             &RecProgress::default(),

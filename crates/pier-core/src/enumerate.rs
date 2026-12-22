@@ -15,6 +15,7 @@ use std::time::SystemTime;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::backend::any::AnyBackend;
 use crate::backend::opendal_s3::OpendalS3;
 use crate::backend::Backend;
 use crate::config::ConnectionConfig;
@@ -59,6 +60,33 @@ impl Connection<OpendalS3> {
         let backend = OpendalS3::new(config, secret_access_key)?;
         let store = MetadataStore::open(&cache_dir.join("metadata.sqlite"))?;
         log::info!("연결을 열었다 (provider: {:?})", config.provider);
+        Ok(Self {
+            backend,
+            store: Arc::new(Mutex::new(store)),
+        })
+    }
+}
+
+impl Connection<AnyBackend> {
+    /// FFI가 쓰는 통합 백엔드 연결을 연다.
+    /// 현재는 S3 프로토콜만 생성하고, Phase 9에서 다른 프로토콜이 추가된다.
+    pub fn open_any(
+        config: &ConnectionConfig,
+        secret_access_key: &str,
+        cache_dir: &Path,
+    ) -> Result<Self, Error> {
+        config.validate()?;
+        let backend = match config.protocol {
+            crate::config::Protocol::S3 => {
+                AnyBackend::S3(OpendalS3::new(config, secret_access_key)?)
+            }
+        };
+        let store = MetadataStore::open(&cache_dir.join("metadata.sqlite"))?;
+        log::info!(
+            "연결을 열었다 (protocol: {}, provider: {:?})",
+            config.protocol.as_str(),
+            config.provider
+        );
         Ok(Self {
             backend,
             store: Arc::new(Mutex::new(store)),

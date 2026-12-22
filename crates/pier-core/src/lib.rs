@@ -13,9 +13,13 @@ pub mod queue;
 pub mod s3_raw;
 pub mod transfer;
 
+pub use backend::any::AnyBackend;
+pub use backend::opendal_generic::OpendalGeneric;
 pub use backend::opendal_s3::OpendalS3;
-pub use backend::Backend;
-pub use config::{preset_endpoint, preset_for, presets, ConnectionConfig, Preset, Provider};
+pub use backend::{Backend, Capabilities, ObjectVersion};
+pub use config::{
+    preset_endpoint, preset_for, presets, ConnectionConfig, Preset, Protocol, Provider,
+};
 pub use enumerate::{Changes, Connection, ListResult, PAGE_SIZE};
 pub use error::Error;
 pub use item::Item;

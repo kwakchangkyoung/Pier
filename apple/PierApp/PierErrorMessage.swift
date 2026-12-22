@@ -37,6 +37,8 @@ enum PierErrorPresenter {
             return "다른 곳에서 변경되었습니다."
         case .cancelled:
             return "전송이 취소되었습니다."
+        case .unsupported:
+            return error.message.isEmpty ? "이 연결에서 지원하지 않는 기능입니다." : error.message
         case .other:
             return error.message.isEmpty ? "오류가 발생했습니다." : "오류가 발생했습니다: \(error.message)"
         }
@@ -51,6 +53,7 @@ enum PierErrorPresenter {
         case .NotFound: return "notFound"
         case .Conflict: return "conflict"
         case .Cancelled: return "cancelled"
+        case .Unsupported: return "unsupported"
         case .Other: return "other"
         }
     }
@@ -71,6 +74,8 @@ enum PierErrorPresenter {
                 : "다른 곳에서 변경되었습니다. \(message)"
         case .Cancelled:
             return nil
+        case .Unsupported(let message):
+            return message.isEmpty ? "이 연결에서 지원하지 않는 기능입니다." : message
         case .Other(let message):
             return message.isEmpty ? "오류가 발생했습니다." : "오류가 발생했습니다: \(message)"
         }

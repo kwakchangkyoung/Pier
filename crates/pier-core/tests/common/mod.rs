@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 
 use opendal::services::S3;
 use opendal::Operator;
-use pier_core::config::{ConnectionConfig, Provider};
+use pier_core::config::{ConnectionConfig, Protocol, Provider};
 use pier_core::enumerate::Connection;
 use pier_core::s3_raw::S3Raw;
 use pier_core::transfer::ProgressSink;
@@ -98,6 +98,7 @@ pub fn config() -> ConnectionConfig {
     ConnectionConfig {
         id: String::new(),
         display_name: "pier-test".to_string(),
+        protocol: Protocol::S3,
         provider: if t.remote {
             Provider::Custom
         } else {

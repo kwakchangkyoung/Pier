@@ -20,8 +20,12 @@ struct ObjectInfoSheet: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
                 row("키", value: entry.identifier)
                 row("크기", value: sizeText)
-                row("ETag", value: entry.etag ?? "—")
-                row("스토리지 클래스", value: info.storageClass)
+                if let etag = entry.etag {
+                    row("ETag", value: etag)
+                }
+                if let storageClass = info.storageClass {
+                    row("스토리지 클래스", value: storageClass)
+                }
                 row("최종 수정", value: modifiedText)
             }
             HStack {

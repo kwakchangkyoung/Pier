@@ -17,6 +17,8 @@ final class BrowserModel {
 
     /// 다운로드에 사용하는 열려 있는 코어 연결. open 성공 후에만 non-nil.
     private(set) var connection: PierConnection?
+    /// 코어가 보고한 백엔드 기능 목록. 연결 전에는 nil.
+    private(set) var capabilities: PierCapabilities?
 
     /// 표시 상태(정렬·이름 필터와 계산된 표시 배열). 계산은 BrowserDisplay가 한다.
     let display = BrowserDisplay()
@@ -139,7 +141,9 @@ final class BrowserModel {
 
     private func openConnectionAndLoad() async {
         do {
-            connection = try connectionProvider()
+            let opened = try connectionProvider()
+            connection = opened
+            capabilities = opened.capabilities()
         } catch {
             phase = .failed(PierErrorPresenter.message(for: error) ?? "연결을 열 수 없습니다.")
             return

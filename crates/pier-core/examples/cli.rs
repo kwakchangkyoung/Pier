@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use pier_core::config::{ConnectionConfig, Provider};
+use pier_core::config::{ConnectionConfig, Protocol, Provider};
 use pier_core::enumerate::Connection;
 use pier_core::transfer::{self, CancelToken, ProgressSink, TransferOptions, UploadMode};
 use pier_core::{Backend, Item, OpendalS3, S3Raw};
@@ -15,6 +15,7 @@ fn minio_config() -> ConnectionConfig {
     ConnectionConfig {
         id: String::new(),
         display_name: env_or("PIER_BUCKET", "pier-test"),
+        protocol: Protocol::S3,
         provider: Provider::Custom,
         endpoint: Some(env_or("PIER_ENDPOINT", "http://127.0.0.1:9000")),
         region: env_or("PIER_REGION", "us-east-1"),
