@@ -42,6 +42,12 @@ extension FileTableView.Coordinator {
         }
     }
 
+    @objc func createFolder(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            parent.onCreateFolder?()
+        }
+    }
+
     @objc func renameSelected(_ sender: Any?) {
         let selected = selectedEntries()
         guard selected.count == 1, let entry = selected.first else { return }
@@ -80,11 +86,11 @@ extension FileTableView.Coordinator {
     /// Return/⌘⌫/스페이스바 키 핸들러를 BrowserTableView에 연결한다.
     func installKeyHandlers(on tableView: BrowserTableView) {
         tableView.onReturnKey = { [weak self] in
-            guard let self, self.parent.onRename != nil else { return }
+            guard let self, self.parent.onRename != nil, self.fileOperationAllowed else { return }
             self.renameSelected(nil)
         }
         tableView.onDeleteKey = { [weak self] in
-            guard let self, self.parent.onDelete != nil else { return }
+            guard let self, self.parent.onDelete != nil, self.fileOperationAllowed else { return }
             self.deleteSelected(nil)
         }
         tableView.onSpaceKey = { [weak self] in
@@ -119,10 +125,16 @@ extension FileTableView.Coordinator {
             sub.isEnabled = singleFile
         }
         menuItem(.info, in: menu)?.isEnabled = singleFile
+        menuItem(.createFolder, in: menu)?.isEnabled = parent.onCreateFolder != nil
         menuItem(.rename, in: menu)?.isEnabled =
-            parent.onRename != nil && parent.canWrite && selected.count == 1
+            parent.onRename != nil && fileOperationAllowed && selected.count == 1
         menuItem(.delete, in: menu)?.isEnabled =
-            parent.onDelete != nil && parent.canWrite && hasSelection
+            parent.onDelete != nil && fileOperationAllowed && hasSelection
+    }
+
+    /// 로컬 파일 작업은 원격 업로드 가능 여부와 무관하고, 원격 작업만 canWrite를 따른다.
+    private var fileOperationAllowed: Bool {
+        parent.kind == .local || parent.canWrite
     }
 
     private func menuItem(_ tag: FileTableView.MenuTag, in menu: NSMenu) -> NSMenuItem? {

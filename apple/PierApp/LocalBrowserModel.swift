@@ -33,10 +33,34 @@ private struct LocalDirectoryResult: Sendable {
     let error: String?
 }
 
+/// 백그라운드 파일 작업에 넘길 최소 정보. PierEntry 전체를 detached task로 보내지 않는다.
+private struct LocalFileItem: Sendable {
+    let name: String
+    let url: URL
+}
+
 /// 로컬 파일 패널의 탐색 상태.
 /// 목록은 FileManager로 읽는 얇은 macOS 영역이고, 전송 판단·실행은 기존 코어 경로를 쓴다.
 @MainActor @Observable
 final class LocalBrowserModel {
+    /// 로컬 이름 규칙 위반. 시트 검증과 백그라운드 작업 재검증에 같이 쓴다.
+    enum FileActionError: LocalizedError, Sendable {
+        case invalidName
+        case invalidDotName
+        case duplicateName
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidName:
+                return "이름은 비워 둘 수 없고 '/'를 포함할 수 없습니다."
+            case .invalidDotName:
+                return "'.'와 '..'는 이름으로 사용할 수 없습니다."
+            case .duplicateName:
+                return "같은 이름의 항목이 이미 있습니다."
+            }
+        }
+    }
+
     /// 현재 폴더. identifier로 쓰는 경로는 항상 표준화된 절대 경로다.
     private(set) var currentFolder: URL
     /// 현재 폴더의 항목. 화면에는 display에 정렬을 적용한 결과를 쓴다.
@@ -144,23 +168,178 @@ final class LocalBrowserModel {
         isLoading = true
         Task { [weak self] in
             guard let self else { return }
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.readEntries(at: folder)
-            }.value
-            guard generation == self.loadGeneration,
-                self.currentFolder.path == folder.path
-            else { return }
-            self.isLoading = false
-            self.errorMessage = result.error
-            // 읽기 실패 시에는 기존 목록을 유지한다. 다른 폴더로 이동할 때는
-            // setCurrentFolder가 먼저 목록을 비우므로 이전 폴더가 남지 않는다.
-            if result.error == nil {
-                self.entries = result.entries
-            }
+            await self.performReload(folder: folder, generation: generation)
         }
     }
 
+    // MARK: - 로컬 파일 작업
+
+    /// 새 폴더 시트의 초기 이름. 현재 목록에 없는 첫 번째 "새 폴더 N"을 고른다.
+    func suggestedFolderName() -> String {
+        let existingNames = Set(entries.map(\.name))
+        if !existingNames.contains("새 폴더") {
+            return "새 폴더"
+        }
+        var index = 2
+        while existingNames.contains("새 폴더 \(index)") {
+            index += 1
+        }
+        return "새 폴더 \(index)"
+    }
+
+    /// 이름 시트에 표시할 검증 오류. nil이면 현재 목록 기준으로 사용 가능하다.
+    func nameValidationError(_ rawName: String, originalName: String? = nil) -> String? {
+        Self.validationError(
+            for: rawName,
+            originalName: originalName,
+            existingNames: Set(entries.map(\.name))
+        )?.errorDescription
+    }
+
+    /// 같은 폴더 안에서 이름만 바꾼다. 실제 이동은 백그라운드에서 수행한다.
+    @discardableResult
+    func renameEntry(_ entry: PierEntry, to rawName: String) async throws -> URL {
+        if let error = Self.validationError(
+            for: rawName,
+            originalName: entry.name,
+            existingNames: Set(entries.map(\.name))
+        ) {
+            throw error
+        }
+        let source = Self.standardized(URL(fileURLWithPath: entry.identifier, isDirectory: entry.isDir))
+        let name = Self.trimmedName(rawName)
+        if name == entry.name {
+            return source
+        }
+        let destination = Self.standardized(
+            currentFolder.appendingPathComponent(name, isDirectory: entry.isDir))
+        let isDirectory = entry.isDir
+        let isCaseOnlyRename = name.lowercased() == entry.name.lowercased()
+        try await Task.detached(priority: .userInitiated) {
+            if !isCaseOnlyRename, FileManager.default.fileExists(atPath: destination.path) {
+                throw FileActionError.duplicateName
+            }
+            do {
+                try FileManager.default.moveItem(at: source, to: destination)
+            } catch {
+                // 대소문자 무시 볼륨에서는 case-only rename이 원본과의 충돌로
+                // 실패할 수 있어 같은 폴더의 임시 이름을 한 번 거친다.
+                guard isCaseOnlyRename else { throw error }
+                let temporary = source.deletingLastPathComponent()
+                    .appendingPathComponent(".pier-rename-\(UUID().uuidString)", isDirectory: isDirectory)
+                try FileManager.default.moveItem(at: source, to: temporary)
+                do {
+                    try FileManager.default.moveItem(at: temporary, to: destination)
+                } catch {
+                    try? FileManager.default.moveItem(at: temporary, to: source)
+                    throw error
+                }
+            }
+        }.value
+        await reloadAndWait()
+        return destination
+    }
+
+    /// 선택 항목을 휴지통으로 보낸다. 일부가 실패해도 나머지는 계속 진행하고
+    /// "이름: 오류" 설명만 모아 돌려준다.
+    func trashEntries(_ entries: [PierEntry]) async -> [String] {
+        let items = entries.map {
+            LocalFileItem(
+                name: $0.name,
+                url: URL(fileURLWithPath: $0.identifier, isDirectory: $0.isDir)
+            )
+        }
+        guard !items.isEmpty else { return [] }
+        let failures = await Task.detached(priority: .userInitiated) { () -> [String] in
+            var failures: [String] = []
+            for item in items {
+                do {
+                    try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+                } catch {
+                    failures.append("\(item.name): \(error.localizedDescription)")
+                }
+            }
+            return failures
+        }.value
+        await reloadAndWait()
+        return failures
+    }
+
+    /// 현재 폴더에 새 디렉터리를 만든다. 실제 생성은 백그라운드에서 수행한다.
+    @discardableResult
+    func createFolder(named rawName: String) async throws -> URL {
+        if let error = Self.validationError(
+            for: rawName,
+            originalName: nil,
+            existingNames: Set(entries.map(\.name))
+        ) {
+            throw error
+        }
+        let name = Self.trimmedName(rawName)
+        let destination = Self.standardized(
+            currentFolder.appendingPathComponent(name, isDirectory: true))
+        try await Task.detached(priority: .userInitiated) {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                throw FileActionError.duplicateName
+            }
+            try FileManager.default.createDirectory(
+                at: destination,
+                withIntermediateDirectories: false,
+                attributes: nil
+            )
+        }.value
+        await reloadAndWait()
+        return destination
+    }
+
     // MARK: - 내부
+
+    private func performReload(folder: URL, generation: Int) async {
+        let result = await Task.detached(priority: .userInitiated) {
+            Self.readEntries(at: folder)
+        }.value
+        guard generation == loadGeneration,
+            currentFolder.path == folder.path
+        else { return }
+        isLoading = false
+        errorMessage = result.error
+        // 읽기 실패 시에는 기존 목록을 유지한다. 다른 폴더로 이동할 때는
+        // setCurrentFolder가 먼저 목록을 비우므로 이전 폴더가 남지 않는다.
+        if result.error == nil {
+            entries = result.entries
+        }
+    }
+
+    /// 파일 작업 직후 목록 반영이 끝날 때까지 기다리는 reload.
+    private func reloadAndWait() async {
+        let folder = currentFolder
+        loadGeneration += 1
+        let generation = loadGeneration
+        isLoading = true
+        await performReload(folder: folder, generation: generation)
+    }
+
+    private static func trimmedName(_ rawName: String) -> String {
+        rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func validationError(
+        for rawName: String,
+        originalName: String?,
+        existingNames: Set<String>
+    ) -> FileActionError? {
+        let name = trimmedName(rawName)
+        if name.isEmpty || name.contains("/") {
+            return .invalidName
+        }
+        if name == "." || name == ".." {
+            return .invalidDotName
+        }
+        if name != originalName, existingNames.contains(name) {
+            return .duplicateName
+        }
+        return nil
+    }
 
     private func setCurrentFolder(_ url: URL) {
         currentFolder = url

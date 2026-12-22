@@ -36,6 +36,8 @@ struct FileTableView: NSViewRepresentable {
     var onUploadItems: (@MainActor ([PierEntry]) -> Void)? = nil
     /// 로컬 패널 우클릭 "Finder에서 보기".
     var onRevealInFinder: (@MainActor ([PierEntry]) -> Void)? = nil
+    /// 로컬 패널 우클릭 "새 폴더".
+    var onCreateFolder: (@MainActor () -> Void)? = nil
     /// 우클릭/Return으로 단일 항목 이름 변경을 요청할 때 호출.
     var onRename: (@MainActor (PierEntry) -> Void)? = nil
     /// 우클릭/⌘⌫으로 선택 항목 삭제를 요청할 때 호출.
@@ -113,6 +115,10 @@ struct FileTableView: NSViewRepresentable {
                     "Finder에서 보기", #selector(Coordinator.revealInFinder(_:)),
                     target: coordinator, tag: .revealInFinder))
         }
+        if onCreateFolder != nil {
+            menu.addItem(
+                menuItem("새 폴더", #selector(Coordinator.createFolder(_:)), target: coordinator, tag: .createFolder))
+        }
         if onPresign != nil {
             menu.addItem(presignMenuItem(target: coordinator))
         }
@@ -128,8 +134,9 @@ struct FileTableView: NSViewRepresentable {
                 menuItem("이름 변경", #selector(Coordinator.renameSelected(_:)), target: coordinator, tag: .rename))
         }
         if onDelete != nil {
+            let deleteTitle = kind == .local ? "휴지통으로 이동" : "삭제"
             menu.addItem(
-                menuItem("삭제", #selector(Coordinator.deleteSelected(_:)), target: coordinator, tag: .delete))
+                menuItem(deleteTitle, #selector(Coordinator.deleteSelected(_:)), target: coordinator, tag: .delete))
         }
         menu.delegate = context.coordinator
         tableView.menu = menu
@@ -177,6 +184,7 @@ struct FileTableView: NSViewRepresentable {
         case download = 1
         case upload
         case revealInFinder
+        case createFolder
         case presign
         case info
         case rename

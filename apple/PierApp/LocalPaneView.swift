@@ -14,6 +14,12 @@ struct LocalPaneView: View {
     /// 원격 항목 키들을 대상 로컬 폴더로 내려받는다. 처리 가능하면 true.
     let onDropRemoteKeys: @MainActor ([String], URL) -> Bool
 
+    /// 이름 변경/새 폴더 시트와 파일 작업 오류 상태.
+    @State var nameAction: LocalNameAction?
+    @State var nameDraft = ""
+    @State var nameError: String?
+    @State var actionError: String?
+
     var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -23,6 +29,26 @@ struct LocalPaneView: View {
                 Divider()
             }
             content
+        }
+        .sheet(item: $nameAction) { action in
+            NamePromptSheet(
+                title: nameSheetTitle(for: action),
+                name: $nameDraft,
+                error: nameError,
+                onSubmit: { submitName(action) },
+                onCancel: { nameAction = nil }
+            )
+        }
+        .alert(
+            "로컬 파일 작업을 완료하지 못했습니다",
+            isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )
+        ) {
+            Button("확인") { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
         }
     }
 
@@ -61,6 +87,13 @@ struct LocalPaneView: View {
             }
             .labelStyle(.iconOnly)
             .help("새로고침")
+            Button {
+                beginCreateFolder()
+            } label: {
+                Label("새 폴더", systemImage: "folder.badge.plus")
+            }
+            .labelStyle(.iconOnly)
+            .help("새 폴더")
             breadcrumb
             locationMenu
         }
@@ -197,6 +230,15 @@ struct LocalPaneView: View {
             },
             onRevealInFinder: { entries in
                 NSWorkspace.shared.activateFileViewerSelecting(entries.map { url(for: $0) })
+            },
+            onCreateFolder: {
+                beginCreateFolder()
+            },
+            onRename: { entry in
+                beginRename(entry)
+            },
+            onDelete: { entries in
+                trashEntries(entries)
             },
             onDownloadKeys: { keys, parentPath in
                 onDropRemoteKeys(keys, URL(fileURLWithPath: parentPath, isDirectory: true))
