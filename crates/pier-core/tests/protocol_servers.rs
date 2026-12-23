@@ -179,7 +179,7 @@ fn store() -> Mutex<MetadataStore> {
     Mutex::new(MetadataStore::open_in_memory().expect("메타데이터 열기 실패"))
 }
 
-/// 공통 탐색·전송·삭제 경로. FTP는 rename Unsupported만 별도 검증한다.
+/// 공통 탐색·전송·삭제·이름 변경 경로.
 async fn exercise_protocol(protocol: Protocol) {
     if !enabled(protocol) {
         eprintln!("{protocol:?} 테스트 건너뜀");
@@ -353,22 +353,34 @@ async fn exercise_protocol(protocol: Protocol) {
         .expect_err("원격 변경은 Conflict여야 한다");
     assert!(matches!(err, Error::Conflict(_)), "{err:?}");
 
-    // 이름 변경: FTP는 OpenDAL 0.59.5에서 미지원이어야 한다.
-    let rename_result = conn
+    // 파일 이름 변경. 기존 대상과의 충돌은 ops::rename이 먼저 Conflict로 거부한다.
+    backend
+        .write_bytes(&format!("{parent}sub/existing.txt"), b"existing".to_vec())
+        .await
+        .expect("충돌 대상 생성 실패");
+    let err = conn
         .rename(
             &format!("{parent}sub/한글 파일.txt"),
             &format!("{parent}sub/"),
-            "renamed.txt",
+            "existing.txt",
         )
-        .await;
-    if protocol == Protocol::Ftp {
-        assert!(matches!(rename_result, Err(Error::Unsupported(_))));
-    } else {
-        rename_result.expect("파일 이름 변경 실패");
-        conn.rename(&format!("{parent}sub/"), &parent, "sub-renamed")
-            .await
-            .expect("폴더 이름 변경 실패");
-    }
+        .await
+        .expect_err("기존 대상으로의 이름 변경은 Conflict여야 한다");
+    assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+    conn.rename(
+        &format!("{parent}sub/한글 파일.txt"),
+        &format!("{parent}sub/"),
+        "renamed.txt",
+    )
+    .await
+    .expect("파일 이름 변경 실패");
+    conn.rename(&format!("{parent}sub/"), &parent, "sub-renamed")
+        .await
+        .expect("폴더 이름 변경 실패");
+    // FTP RNFR/RNTO는 디렉터리 트리를 한 번에 옮기므로 하위 파일도 따라와야 한다.
+    conn.stat(&format!("{parent}sub-renamed/renamed.txt"))
+        .await
+        .expect("폴더 이름 변경 후 하위 파일 확인 실패");
 
     // 공개 ops::delete 경로로 중첩 폴더 삭제.
     let store = store();
@@ -401,7 +413,7 @@ async fn sftp_server_roundtrip() {
 }
 
 #[tokio::test]
-async fn ftp_server_roundtrip_and_rename_unsupported() {
+async fn ftp_server_roundtrip_and_rename() {
     exercise_protocol(Protocol::Ftp).await;
 }
 

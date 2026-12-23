@@ -1,4 +1,5 @@
 pub mod any;
+pub(crate) mod ftp_rename;
 pub mod opendal_generic;
 pub mod opendal_s3;
 pub(crate) mod opendal_util;

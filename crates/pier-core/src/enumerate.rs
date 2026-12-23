@@ -85,9 +85,16 @@ impl Connection<AnyBackend> {
             | crate::config::Protocol::WebDav => {
                 let operator =
                     crate::backend::services::generic_operator(config, secret_access_key)?;
-                AnyBackend::Generic(crate::backend::opendal_generic::OpendalGeneric::new(
-                    operator,
-                ))
+                let generic = crate::backend::opendal_generic::OpendalGeneric::new(operator);
+                let generic = if config.protocol == crate::config::Protocol::Ftp {
+                    generic.with_ftp_rename(crate::backend::ftp_rename::FtpRename::new(
+                        config,
+                        secret_access_key,
+                    ))
+                } else {
+                    generic
+                };
+                AnyBackend::Generic(generic)
             }
         };
         let store = MetadataStore::open(&cache_dir.join("metadata.sqlite"))?;

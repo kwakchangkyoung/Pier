@@ -7,6 +7,7 @@ use std::path::Path;
 use opendal::options::WriteOptions;
 use opendal::{EntryMode, Operator};
 
+use crate::backend::ftp_rename::FtpRename;
 use crate::backend::opendal_util::{
     cancelled_error, delete_quietly, entries_to_items, item_from_metadata, put_single,
     put_streaming,
@@ -22,6 +23,8 @@ use crate::transfer::{CancelToken, ProgressSink};
 pub struct OpendalGeneric {
     operator: Operator,
     capabilities: Capabilities,
+    /// OpenDAL이 노출하지 않는 FTP RNFR/RNTO 경로.
+    ftp_rename: Option<FtpRename>,
 }
 
 impl OpendalGeneric {
@@ -32,6 +35,7 @@ impl OpendalGeneric {
         let cap = operator.info().capability();
         Self {
             operator,
+            ftp_rename: None,
             capabilities: Capabilities {
                 presign: false,
                 multipart_resume: false,
@@ -44,6 +48,14 @@ impl OpendalGeneric {
                 conditional_write: cap.write_with_if_match || cap.write_with_if_not_exists,
             },
         }
+    }
+
+    /// FTP 전용 rename 구현을 붙인다. OpenDAL capability에는 rename이
+    /// false로 보고되므로 여기서만 native_rename을 true로 바꾼다.
+    pub fn with_ftp_rename(mut self, rename: FtpRename) -> Self {
+        self.ftp_rename = Some(rename);
+        self.capabilities.native_rename = true;
+        self
     }
 
     /// 조건부 쓰기 사전 검사와 OpenDAL 헤더 옵션을 만든다.
@@ -157,6 +169,9 @@ impl Backend for OpendalGeneric {
             return Err(Error::Unsupported(
                 "이 백엔드는 원자적 이름 변경을 지원하지 않습니다".to_string(),
             ));
+        }
+        if let Some(ftp_rename) = &self.ftp_rename {
+            return ftp_rename.rename(from, to).await;
         }
         self.operator
             .rename(from, to)

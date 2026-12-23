@@ -69,8 +69,8 @@ Wasabi는 `PIER_TEST_ENDPOINT=https://s3.<리전>.wasabisys.com` + 실제 리전
 | 목록·중첩 폴더 | 통과 | 통과 | 통과 |
 | 범위 읽기 | 지원 | 지원(REST) | 지원(Range) |
 | 업로드 | 스트리밍 | 스트리밍(임시 파일 후 rename) | 단일 PUT만 가능. Pier는 파일을 메모리에 모아 한 번 쓴다 |
-| 이름 변경(파일) | native rename | 미지원 | MOVE |
-| 이름 변경(폴더) | native rename(끝 `/` 제거) | 미지원 | 서버/경로 형식 제약으로 파일별 copy+delete |
+| 이름 변경(파일) | native rename | native rename(RNFR/RNTO 직접 사용) | MOVE |
+| 이름 변경(폴더) | native rename(끝 `/` 제거) | native rename(RNFR/RNTO 직접 사용, 끝 `/` 제거) | 서버/경로 형식 제약으로 파일별 copy+delete |
 | 서버 측 복사 | capability는 true이나 opendal 0.59.5는 대상 canonicalize 버그가 있어 신뢰하지 않음 | 미지원 | COPY |
 | 삭제·중첩 폴더 삭제 | 통과 | 통과 | 통과 |
 | 조건부 쓰기 | If-Not-Exists만 capability상 지원. Pier는 크기+수정 시각 비교 사용 | 크기+수정 시각 비교(분 단위 서버가 있어 같은 분의 같은 크기 변경은 못 잡을 수 있음) | 크기+수정 시각 비교 |

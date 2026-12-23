@@ -1580,6 +1580,8 @@ dependencies = [
  "reqsign-core",
  "reqwest",
  "rusqlite",
+ "rustls-native-certs",
+ "suppaftp",
  "thiserror",
  "tokio",
 ]

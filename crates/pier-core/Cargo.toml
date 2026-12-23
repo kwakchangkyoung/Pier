@@ -17,6 +17,10 @@ opendal = { version = "0.59.5", default-features = false, features = [
     "executors-tokio",
 ] }
 thiserror = "2.0.21"
+# FTP rename(RNFR/RNTO)은 OpenDAL 0.59.5가 노출하지 않아 같은 버전의 suppaftp를 직접 쓴다.
+suppaftp = { version = "10.0.2", default-features = false, features = ["tokio-rustls-ring"] }
+# suppaftp의 FTPS가 opendal-service-ftp와 같은 플랫폼 루트 인증서를 쓰게 한다.
+rustls-native-certs = "0.8.5"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 # reqwest는 opendal 트리와 동일한 feature(rustls + stream)만 켠다.
 reqwest = { version = "0.13", default-features = false, features = [
